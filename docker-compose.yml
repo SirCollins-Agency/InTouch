@@ -1,0 +1,18 @@
+services:
+  relay:
+    build: .
+    image: ghcr.io/sircollins-agency/intouch-relay:latest
+    container_name: intouch-relay
+    restart: unless-stopped
+    ports:
+      - "8788:8788"
+    environment:
+      INTOUCH_RELAY_ADDR: "0.0.0.0:8788"
+      INTOUCH_RELAY_DB: "/data/intouch-relay.db"
+      INTOUCH_RELAY_MAX_ENVELOPES: "10000"
+      RUST_LOG: "intouch_relay=info,tower_http=info"
+    volumes:
+      - relay-data:/data
+
+volumes:
+  relay-data:

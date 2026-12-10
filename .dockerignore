@@ -1,0 +1,10 @@
+target/
+.git/
+.github/
+.origin/
+docs/
+*.log
+*.db
+*.db-shm
+*.db-wal
+.intouch/

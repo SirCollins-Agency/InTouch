@@ -1,103 +1,103 @@
-# InTouch
-
-**Universal communication, collaboration & coordination infrastructure.**
-
-InTouch is OneOrigin's decentralized, local-first communication environment and extensible technology platform. It connects individuals, communities, agencies, platforms and compatible external ecosystems through secure, interoperable and user-controlled communication.
-
-> **Status:** Ring 0 — Architecture & Trust Foundation. This repository currently holds the foundational blueprint. Implementation begins with the Rust systems core and the cross-platform client foundation.
+# InTouch v0.01
 
 **Connect. Communicate. Collaborate. Coordinate.**
 
----
+This is the first executable InTouch foundation: a local-first, end-to-end encrypted, one-to-one messaging loop with a CLI, a local web client and a store-and-forward relay. It implements the identity, envelope and storage layers of the [InTouch Blueprint v0.0.1](https://github.com/SirCollins-Agency/InTouch/blob/main/docs/BLUEPRINT.md) in Rust.
 
-## Why InTouch
+## Highlights
 
-InTouch is not merely a messaging application. It is a universal communication environment, organizational coordination infrastructure and shared communication layer for the OneOrigin ecosystem.
+- **Self-certifying identity** — Ed25519 signing key, X25519 encryption key and an `itk1…` identifier derived from the signing key.
+- **Encrypted local vault** — SQLCipher with an Argon2id-derived key; identity, contacts, messages and outbox in one file.
+- **Signed invitations** — expiring `intouch://invite/...` capability links that are verified before a contact is stored.
+- **End-to-end encryption** — a fresh X25519 ephemeral key per message, HKDF-SHA256 and XChaCha20-Poly1305, signed by the sender.
+- **Store-and-forward relay** — opaque envelopes, signed fetch/ack, replay protection and mailbox limits.
+- **Offline-first** — compose and queue messages while the relay is unreachable; deliver on the next sync.
+- **Local web client** — `intouch web` serves a responsive, accessible UI on loopback.
 
-The architecture is built around:
+## Install
 
-- **Communication sovereignty** — users and organizations control their identity, data and relationships.
-- **Local-first operation** — essential functionality remains useful without a network connection.
-- **Decentralization** — direct peer-to-peer connectivity is preferred, with relays as fallback.
-- **Privacy and security by design** — end-to-end encryption, verifiable identity and granular authorization.
-- **Universal accessibility** — an exceptional experience across Android, iOS and desktop.
-- **Modularity** — capabilities compose without compromising the foundation.
-
-## Product domains
-
-| Domain | Responsibility |
-|---|---|
-| Identity | Personal and organizational digital identities |
-| Connections | Contacts, relationships and presence |
-| Messaging | Individual and group communication |
-| Spaces | Communities, Agencies and Platforms |
-| Channels | Organized communication environments |
-| Media | Voice, video and file communication |
-| Coordination | Events, meetings and activities |
-| Resources | Documents, media and shared resources |
-| Notifications | Alerts, updates and communication delivery |
-| Intelligence | Optional AI-assisted capabilities |
-| Integrations | APIs, SDKs and external connectivity |
-| Observability | Product health, security and experience monitoring |
-| Experience | Unified UI, UX and design system |
-
-## Architecture at a glance
-
-- **Systems core:** Rust, iroh, QUIC, iroh-gossip, iroh-blobs and Mainline DHT.
-- **Identity:** Ed25519 roots, PKARR `@handles`, DNS-based institutional verification and device keys.
-- **Security:** OpenMLS for group messaging, end-to-end encryption and SQLCipher-protected local state.
-- **Client:** Kotlin Multiplatform and Compose Multiplatform, with native platform integrations.
-- **Data:** SQLite/SQLCipher for persistence, Loro CRDTs for collaborative state and iroh-blobs for distributed files.
-- **Intelligence:** Optional QVAC Adapter with on-demand, verified model distribution.
-
-## Development rings
-
-| Ring | Focus |
-|---|---|
-| **Ring 0** | Architecture, threat model, identity lifecycle, storage design, design system and engineering standards |
-| **Ring 1** | Rust core, personal identity, PKARR, encrypted one-to-one messaging, files, devices and offline delivery |
-| **Ring 2** | Spaces, membership, roles, channels, events, group communication, calls and developer APIs |
-| **Ring 3** | Selective intelligence: translation, transcription, OCR and authorized GPU offloading |
-
-Product observability, security, privacy, accessibility, UI/UX excellence and quality assurance are permanent cross-cutting capabilities across every ring.
-
-## Repository map
-
-```text
-.
-├── README.md              # Project overview and orientation
-├── SECURITY.md            # Private vulnerability-reporting policy
-├── docs/
-│   └── BLUEPRINT.md       # Complete InTouch project blueprint (v0.0.1)
-├── .editorconfig          # Shared editor defaults
-├── .gitattributes         # Line-ending and binary-file handling
-└── .gitignore             # Build, local-data and secret exclusions
+```sh
+# Private repository: a token with Contents: Read is required.
+GITHUB_TOKEN=github_pat_... \
+  curl -fsSL https://raw.githubusercontent.com/SirCollins-Agency/InTouch/main/install.sh | bash
 ```
 
-As implementation begins, the repository is expected to grow into a workspace containing the shared Rust core, the Kotlin Multiplatform client, platform integrations, protocol documentation and integration SDKs.
+Or build from source:
 
-## Read the blueprint
+```sh
+cargo build --release --workspace
+```
 
-The complete founding document is available at **[docs/BLUEPRINT.md](docs/BLUEPRINT.md)**. It defines:
+## Quick start
 
-- Project identity, vision and constitutional alignment
-- Governing product principles
-- Identity, Space and communication architecture
-- Connectivity, capability links and network sovereignty
-- Security, privacy, storage and synchronization
-- Selective intelligence and ecosystem integration
-- Product observability and the design system
-- Cross-platform system architecture and development rings
-- Performance targets, engineering governance and success criteria
+```sh
+# 1. Start a relay
+intouch-relay --addr 127.0.0.1:8788
 
-## Contributing
+# 2. Create an identity (use a long passphrase)
+export INTOUCH_PASSPHRASE='correct horse battery staple'
+intouch init @alice --name "Alice Example"
+intouch whoami
 
-InTouch is currently in its foundational architecture phase. Contribution guidelines, engineering standards and decision-record conventions will be established as part of Ring 0 before implementation work is opened for broader contribution.
+# 3. Invite a contact and exchange links
+intouch invite
+intouch contact add 'intouch://invite/...'
+intouch contact list
+
+# 4. Send, sync and read
+intouch send @bob "Hello from InTouch"
+intouch sync
+intouch messages
+
+# 5. Or use the web client
+intouch web   # http://127.0.0.1:8787
+```
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `intouch init <handle>` | Create an identity and encrypted vault |
+| `intouch whoami` | Show identity and vault location |
+| `intouch invite [--ttl HOURS]` | Create a signed invitation link |
+| `intouch contact add <link>` | Verify and add a contact |
+| `intouch contact list` | List verified contacts |
+| `intouch send <contact> <message>` | Encrypt and send (or queue) a message |
+| `intouch sync` | Fetch new mail and flush the outbox |
+| `intouch messages [--with <contact>]` | Show recent messages |
+| `intouch relay set\|show` | Manage the default relay |
+| `intouch web` | Open the local web client |
+| `intouch export` | Export public vault JSON |
+| `intouch doctor` | Check vault, relay and queue health |
+
+Global options: `--home <dir>` (or `INTOUCH_HOME`), `--passphrase` (prefer prompt or `INTOUCH_PASSPHRASE`).
+
+Relay options: `--addr`, `--db`, `--max-envelope-bytes`, `--max-envelopes`, each with an `INTOUCH_RELAY_*` environment variable.
+
+## Docker
+
+```sh
+docker run --rm -p 8788:8788 -v intouch-relay-data:/data \
+  ghcr.io/sircollins-agency/intouch-relay:v0.1.0
+```
+
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md)
+- [v0.01 release notes](docs/V0.01.md)
+- [Threat model](docs/THREAT_MODEL.md)
+- [Distribution](docs/DISTRIBUTION.md)
+- [Blueprint](docs/BLUEPRINT.md)
+- [Security policy](SECURITY.md)
+
+## Status and scope
+
+InTouch is being built in rings. v0.01 is the Ring 0 foundation. Direct iroh transport, PKARR discovery, MLS group messaging, Spaces, media, multi-device sync and mobile clients are planned but not included. See [ARCHITECTURE.md](docs/ARCHITECTURE.md) §10 for the deferred-work table.
 
 ## Security
 
-Security is foundational, not a later feature. Security-sensitive architecture and cryptographic operations will be independently reviewable. Please do not disclose potential vulnerabilities in public issues; see [SECURITY.md](SECURITY.md) for private reporting.
+InTouch v0.01 is a foundation, not a finished secure messenger. Read the [threat model](docs/THREAT_MODEL.md) before relying on it for sensitive communication, and report vulnerabilities privately per [SECURITY.md](SECURITY.md).
 
-## Attribution
+## License
 
-Made with love from OneOrigin.
+Proprietary. © OneOrigin. All rights reserved.

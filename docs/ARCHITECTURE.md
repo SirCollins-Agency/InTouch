@@ -1,0 +1,215 @@
+# InTouch v0.01 — Architecture
+
+**Status:** Implemented foundation  
+**Blueprint:** [InTouch Blueprint v0.0.1](BLUEPRINT.md)  
+**Release:** 0.1.0 (product milestone v0.01)
+
+## 1. Scope
+
+v0.01 is the first executable InTouch foundation. It delivers a local-first, cryptographically verifiable communication loop for one-to-one text messaging:
+
+1. Create a personal Ed25519/X25519 identity.
+2. Store the identity, contacts and messages in a SQLCipher-encrypted local vault.
+3. Issue signed `intouch://invite/...` capability links.
+4. Verify a contact's invitation and identity binding.
+5. Seal a message with an ephemeral X25519 key and XChaCha20-Poly1305.
+6. Queue the opaque envelope at a store-and-forward relay.
+7. Fetch, verify, decrypt and acknowledge envelopes.
+8. Use the same vault from a CLI or an embedded local web client.
+9. Export a public, portable JSON view of the vault.
+10. Build and distribute signed release archives and a relay container image.
+
+v0.01 deliberately does not claim to be the complete InTouch product. Direct iroh peer-to-peer transport, MLS group messaging, PKARR/DHT discovery, voice/video, Android/iOS clients and the QVAC intelligence layer remain Ring 1–3 work. The architectural boundaries are designed so those capabilities can be added without replacing the identity, envelope or storage foundations.
+
+## 2. System shape
+
+```text
+┌──────────────────────────────┐        ┌──────────────────────────────┐
+│  intouch CLI / local web UI  │        │  Another InTouch client      │
+│  (Kotlin/Swift later)        │        │  (CLI today)                 │
+└──────────────┬───────────────┘        └──────────────┬───────────────┘
+               │                                       │
+               │ signed + encrypted envelopes          │
+               ▼                                       ▼
+        ┌─────────────────────────────────────────────────────┐
+        │              intouch-relay (HTTP/SQLite)            │
+        │         opaque store-and-forward mailbox            │
+        └─────────────────────────────────────────────────────┘
+
+Local vault: vault.json (salt) + intouch.db (SQLCipher)
+Shared core: intouch-core (Rust)
+```
+
+The relay is a delivery convenience, not a trust authority. It cannot decrypt message bodies or forge sender signatures. It can observe routing metadata (sender identifier, recipient identifier, timestamps and envelope size) and can drop or delay envelopes. Those limitations are documented in the [threat model](THREAT_MODEL.md).
+
+## 3. Crates
+
+| Crate | Responsibility |
+|---|---|
+| `intouch-core` | Identity, key handling, invitations, envelopes, SQLCipher vault, relay client |
+| `intouch-cli` | `intouch` command, local web server and embedded UI |
+| `intouch-relay` | Store-and-forward HTTP relay with signed fetch/ack requests |
+
+The shared core is intentionally free of UI and platform assumptions. A future Kotlin Multiplatform or Swift client can call the same Rust core through FFI or a local service boundary.
+
+## 4. Identity
+
+An InTouch identity contains:
+
+- An Ed25519 signing key.
+- An X25519 static encryption key.
+- A canonical `@handle`.
+- A display name.
+- A creation timestamp.
+
+The public identifier is derived from the Ed25519 public key:
+
+```text
+itk1 + base32(ed25519_public_key)
+```
+
+The identifier is self-certifying: any peer can verify that a claimed identifier belongs to the signing key. The X25519 encryption key is published in the signed invitation.
+
+### Key storage
+
+All secret keys live inside the SQLCipher vault. The vault file itself (`vault.json`) contains only the Argon2id salt, KDF identifier, version and creation time. The database key is derived from the user's passphrase with Argon2id and is never written to disk.
+
+## 5. Invitations
+
+An invitation is a signed, expiring capability document:
+
+```json
+{
+  "payload": {
+    "version": 1,
+    "id": "itk1…",
+    "handle": "@alice",
+    "display_name": "Alice",
+    "signing_key": "base64…",
+    "encryption_key": "base64…",
+    "relay_url": "https://relay.example",
+    "issued_at": "2026-12-10T…Z",
+    "expires_at": "2026-12-17T…Z",
+    "nonce": "base64…"
+  },
+  "signature": "base64…"
+}
+```
+
+The signature covers a domain-separated canonical serialization of the payload. `intouch contact add` verifies:
+
+- the protocol version,
+- the expiry and issue time,
+- canonical handle form,
+- the identifier-to-signing-key binding,
+- the Ed25519 signature,
+- the X25519 encryption key encoding,
+- the relay URL scheme and host.
+
+Only then is the contact written to the vault.
+
+Invitation links are `intouch://invite/<base64url-json>`. They are bearer capabilities: anyone who obtains a valid, unexpired link can initiate contact. Treat them like a phone number or an invitation card, not a password.
+
+## 6. Message envelope
+
+A message is an opaque, signed envelope:
+
+```json
+{
+  "header": {
+    "version": 1,
+    "id": "uuid",
+    "sender_id": "itk1…",
+    "sender_handle": "@alice",
+    "sender_signing_key": "base64…",
+    "sender_encryption_key": "base64…",
+    "recipient_id": "itk1…",
+    "created_at": "…",
+    "content_type": "text/plain; charset=utf-8",
+    "ephemeral_key": "base64…"
+  },
+  "nonce": "base64…",
+  "ciphertext": "base64…",
+  "signature": "base64…"
+}
+```
+
+### Sealing
+
+1. Generate a fresh ephemeral X25519 key pair for the message.
+2. Perform X25519 with the recipient's published encryption key.
+3. Derive a 256-bit AEAD key with HKDF-SHA256. The salt binds the message ID, ephemeral key, sender signing key and recipient encryption key.
+4. Encrypt the UTF-8 message with XChaCha20-Poly1305 using a fresh 24-byte nonce.
+5. Use the canonical header as AEAD associated data.
+6. Sign the canonical `{header, nonce, ciphertext}` structure with the sender's Ed25519 key.
+
+### Opening
+
+1. Verify the sender identifier matches the sender signing key.
+2. Verify the Ed25519 signature over the envelope.
+3. Reject envelopes addressed to a different identity.
+4. Perform X25519 with the local encryption key and the envelope's ephemeral key.
+5. Re-derive the AEAD key and verify/decrypt the ciphertext.
+6. Deduplicate by envelope UUID before storing.
+
+Per-message ephemeral keys provide limited forward secrecy against later compromise of the ephemeral secret, but the recipient's static X25519 key is long-lived. v0.01 does not yet implement a double ratchet, MLS or post-compromise security. Those are Ring 2 requirements.
+
+## 7. Local vault
+
+`rusqlite` is built with `bundled-sqlcipher-vendored-openssl`. The database is encrypted with a 256-bit Argon2id-derived key. The schema contains:
+
+- `identity` — one local identity, including encrypted secret keys.
+- `contacts` — verified contact profiles and their advertised relay.
+- `messages` — plaintext bodies and envelope metadata, protected by SQLCipher.
+- `outbox` — encrypted envelopes pending delivery.
+- `meta` — schema and relay configuration.
+
+The vault is local-first: reading messages, browsing contacts and composing envelopes work without a network. Delivery and synchronization require a reachable relay in v0.01.
+
+## 8. Relay
+
+`intouch-relay` is an HTTP service with a SQLite queue. It exposes:
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/health` | Liveness |
+| `GET` | `/v1/info` | Version and limits |
+| `POST` | `/v1/envelopes` | Accept a signed envelope |
+| `POST` | `/v1/fetch` | Return envelopes for a signed fetch request |
+| `POST` | `/v1/ack` | Delete acknowledged envelope IDs |
+
+Posting requires a valid envelope signature. Fetch and acknowledgement requests are signed by the recipient's Ed25519 key, include a timestamp and nonce, and are protected against replay within a ten-minute window. The relay stores only the opaque JSON envelope; message contents are already encrypted.
+
+## 9. Clients
+
+### CLI
+
+`intouch` provides `init`, `whoami`, `invite`, `contact add|list`, `send`, `sync`, `messages`, `relay set|show`, `web`, `export` and `doctor`.
+
+### Web
+
+`intouch web` starts a local-only HTTP server on `127.0.0.1:8787` by default and serves a dependency-free HTML/CSS/JavaScript client. The browser talks only to the local process. The process holds the vault and performs all cryptography; no keys or plaintext are sent to a third-party web origin.
+
+The UI follows the design foundations in the blueprint: clear hierarchy, accessible focus states, responsive layout, reduced-motion support, light/dark color schemes and explicit delivery status.
+
+## 10. Deferred by design
+
+| Capability | Status | Intended ring |
+|---|---|---|
+| Direct iroh QUIC transport | Not in v0.01 | Ring 1 |
+| PKARR / Mainline DHT discovery | Not in v0.01 | Ring 1 |
+| MLS group messaging | Not in v0.01 | Ring 2 |
+| Voice / video / broadcast | Not in v0.01 | Ring 2 |
+| Spaces, roles, delegation | Not in v0.01 | Ring 2 |
+| Android / iOS clients | Not in v0.01 | Ring 1–2 |
+| QVAC intelligence | Not in v0.01 | Ring 3 |
+| Key rotation and recovery | Not in v0.01 | Ring 1 |
+
+## 11. Design rules
+
+- The relay is never trusted with plaintext or secret keys.
+- UI code never invents cryptographic operations; it calls the shared core.
+- Authorization is checked at the operation boundary, not by hiding UI controls.
+- Metadata minimization is a continuing requirement, not a solved property.
+- Protocol changes require versioning and documented migration.
+- Security-sensitive changes require review and tests for tampering, replay and wrong-recipient behavior.

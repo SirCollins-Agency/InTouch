@@ -1,0 +1,28 @@
+//! InTouch shared systems core.
+//!
+//! This crate contains the identity, cryptography, invitation, messaging and
+//! local-vault primitives used by the InTouch CLI, relay and desktop client.
+
+pub mod config;
+pub mod crypto;
+pub mod encoding;
+pub mod envelope;
+pub mod error;
+pub mod identity;
+pub mod invite;
+pub mod relay_client;
+pub mod store;
+
+pub use config::{DEFAULT_RELAY_URL, VaultPaths};
+pub use envelope::Envelope;
+pub use error::{Error, Result};
+pub use identity::{Identity, IdentityId, PublicIdentity};
+pub use invite::{Contact, Invite};
+pub use relay_client::RelayClient;
+pub use store::{MessageDirection, OutboxItem, StoredMessage, Vault};
+
+/// Human-readable product version used in protocol metadata and the UI.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Protocol version implemented by this release.
+pub const PROTOCOL_VERSION: u32 = 1;
