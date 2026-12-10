@@ -96,7 +96,7 @@ InTouch is currently in its foundational architecture phase. Contribution guidel
 
 ## Security
 
-Security is foundational, not a later feature. Security-sensitive architecture and cryptographic operations will be independently reviewable. Please do not disclose potential vulnerabilities in public issues; use GitHub's private vulnerability reporting for this repository.
+Security is foundational, not a later feature. Security-sensitive architecture and cryptographic operations will be independently reviewable. Please do not disclose potential vulnerabilities in public issues; see [SECURITY.md](SECURITY.md) for private reporting.
 
 ## Attribution
 
