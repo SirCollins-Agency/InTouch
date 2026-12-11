@@ -127,10 +127,20 @@ jobs:
           cd mobile
           chmod +x gradlew
           if [ "${INTOUCH_VARIANT:-debug}" = "release" ]; then
-            ./gradlew --no-daemon :app:assembleRelease
+            TASK=:app:assembleRelease
           else
-            ./gradlew --no-daemon :app:assembleDebug
+            TASK=:app:assembleDebug
           fi
+          # Maven Central occasionally answers 429 under load; retry the build
+          # rather than failing the job on a transient dependency fetch.
+          for attempt in 1 2 3 4; do
+            if ./gradlew --no-daemon "$TASK"; then
+              exit 0
+            fi
+            echo "Gradle attempt $attempt failed; backing off $((attempt * 20))s" >&2
+            sleep $((attempt * 20))
+          done
+          exit 1
       - name: Package APK
         run: |
           set -euo pipefail

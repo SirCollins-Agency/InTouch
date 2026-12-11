@@ -85,7 +85,16 @@ jobs:
           set -euo pipefail
           cd mobile
           chmod +x gradlew
-          ./gradlew --no-daemon :app:assembleDebug
+          # Maven Central occasionally answers 429 under load; retry the build
+          # rather than failing the job on a transient dependency fetch.
+          for attempt in 1 2 3 4; do
+            if ./gradlew --no-daemon :app:assembleDebug; then
+              exit 0
+            fi
+            echo "Gradle attempt $attempt failed; backing off $((attempt * 20))s" >&2
+            sleep $((attempt * 20))
+          done
+          exit 1
       - name: Check the Android 8 device floor
         run: |
           set -euo pipefail
