@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::crypto;
+use crate::directory::DirectoryRecord;
 use crate::encoding::b64_decode;
 use crate::envelope::Envelope;
 use crate::error::{Error, Result};
@@ -21,7 +22,13 @@ pub struct RelayInfo {
     pub version: String,
     pub protocol_version: u32,
     pub max_envelope_bytes: usize,
+    #[serde(default = "default_max_blob_bytes")]
+    pub max_blob_bytes: usize,
     pub max_envelopes_per_recipient: i64,
+}
+
+fn default_max_blob_bytes() -> usize {
+    8 * 1024 * 1024
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -260,6 +267,72 @@ impl RelayClient {
             .await?;
         handle_response(response).await?;
         Ok(())
+    }
+
+    /// Upload an already-encrypted attachment under its opaque identifier.
+    pub async fn put_blob(&self, id: &str, ciphertext: Vec<u8>) -> Result<()> {
+        uuid::Uuid::parse_str(id)
+            .map_err(|_| Error::Relay("attachment identifier is not a UUID".into()))?;
+        let response = self
+            .http
+            .put(self.endpoint(&format!("/v1/blobs/{id}")))
+            .header("content-type", "application/octet-stream")
+            .body(ciphertext)
+            .send()
+            .await?;
+        handle_response(response).await?;
+        Ok(())
+    }
+
+    /// Fetch an encrypted attachment. The caller decrypts and verifies it.
+    pub async fn get_blob(&self, id: &str) -> Result<Vec<u8>> {
+        uuid::Uuid::parse_str(id)
+            .map_err(|_| Error::Relay("attachment identifier is not a UUID".into()))?;
+        let response = self
+            .http
+            .get(self.endpoint(&format!("/v1/blobs/{id}")))
+            .send()
+            .await?;
+        let response = handle_response(response).await?;
+        Ok(response.bytes().await?.to_vec())
+    }
+
+    /// Publish or withdraw a signed directory record.
+    pub async fn publish_directory(&self, record: &DirectoryRecord) -> Result<()> {
+        record.verify()?;
+        let response = self
+            .http
+            .put(self.endpoint(&format!("/v1/users/{}", record.bare_handle())))
+            .json(record)
+            .send()
+            .await?;
+        handle_response(response).await?;
+        Ok(())
+    }
+
+    /// Resolve one handle. Returns `None` when the handle is unlisted or unknown.
+    pub async fn resolve_directory(&self, handle: &str) -> Result<Option<DirectoryRecord>> {
+        let handle = crate::identity::validate_handle(handle)?;
+        let bare = handle.trim_start_matches('@');
+        let response = self
+            .http
+            .get(self.endpoint(&format!("/v1/users/{bare}")))
+            .send()
+            .await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let record: DirectoryRecord = handle_response(response).await?.json().await?;
+        record.verify()?;
+        if record.handle != handle {
+            return Err(Error::Relay(
+                "directory returned a record for a different handle".into(),
+            ));
+        }
+        if !record.listed {
+            return Ok(None);
+        }
+        Ok(Some(record))
     }
 
     /// Ask the relay to store an invitation behind a short code.

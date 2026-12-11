@@ -1,9 +1,14 @@
 package agency.oneorigin.intouch
 
 import android.app.Application
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Base64
+import android.webkit.MimeTypeMap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -13,6 +18,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.io.File
 import java.time.Instant
+import java.util.UUID
 
 enum class Phase { Locked, Unlocked }
 
@@ -55,6 +61,7 @@ data class AppState(
 class InTouchViewModel(application: Application) : AndroidViewModel(application) {
     private val home = File(application.filesDir, "vault").absolutePath
     private val api = InTouchApi(home)
+    val session = SessionStore(application)
     private val _state = MutableStateFlow(AppState())
     val state: StateFlow<AppState> = _state.asStateFlow()
     private var bannerCounter = 0
@@ -65,6 +72,17 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
                 File(home, "vault.json").exists() && File(home, "intouch.db").exists()
             }
             _state.update { it.copy(loading = false, hasVault = exists) }
+        }
+        // Quiet background polling keeps notifications useful without a
+        // resident service: it only runs while the vault is unlocked.
+        viewModelScope.launch {
+            while (true) {
+                delay(45_000)
+                val current = _state.value
+                if (current.phase == Phase.Unlocked && current.hasVault && !current.syncing) {
+                    sync(silent = true)
+                }
+            }
         }
     }
 
@@ -118,6 +136,54 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /**
+     * Unlock from a hardware-wrapped vault key. The key is base64url-encoded for
+     * the JNI bridge and never written to disk by the app.
+     */
+    fun unlockWithKey(key: ByteArray, onResult: (Boolean) -> Unit = {}) {
+        if (_state.value.busy) return
+        _state.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            runCatching {
+                val encoded = Base64.encodeToString(
+                    key,
+                    Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP,
+                )
+                api.call("unlock_key") { put("key", encoded) }
+            }.onSuccess { data ->
+                applyBootstrap(data)
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        phase = Phase.Unlocked,
+                        lastSynced = Instant.now(),
+                    )
+                }
+                onResult(true)
+            }.onFailure {
+                fail(it)
+                onResult(false)
+            }
+        }
+    }
+
+    /** Hand the unlocked vault key to a user-authenticated Keystore wrapper. */
+    fun exportKey(onReady: (ByteArray) -> Unit, onError: (String) -> Unit) {
+        viewModelScope.launch {
+            runCatching { api.call("export_key") }
+                .onSuccess { data ->
+                    runCatching {
+                        Base64.decode(
+                            data.optString("key"),
+                            Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP,
+                        )
+                    }.onSuccess(onReady)
+                        .onFailure { onError("The vault key could not be read.") }
+                }
+                .onFailure { onError(it.message ?: "The vault key could not be read.") }
+        }
+    }
+
     fun lock() {
         viewModelScope.launch {
             runCatching { api.call("lock") }
@@ -140,6 +206,20 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
             banner("Vault locked.", Tone.Info)
+        }
+    }
+
+    /** Erase the local vault and every unlock hint, returning to a fresh install. */
+    fun resetVault() {
+        viewModelScope.launch {
+            runCatching { api.call("lock") }
+            withContext(Dispatchers.IO) {
+                File(home).deleteRecursively()
+                File(getApplication<Application>().filesDir, "avatars").deleteRecursively()
+            }
+            session.resetForFreshStart()
+            _state.value = AppState(loading = false, hasVault = false)
+            banner("This device is fresh again.", Tone.Info)
         }
     }
 
@@ -189,7 +269,7 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun sync() {
+    fun sync(silent: Boolean = false) {
         if (_state.value.syncing) return
         _state.update { it.copy(syncing = true) }
         viewModelScope.launch {
@@ -204,6 +284,12 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
                     _state.update {
                         it.copy(syncing = false, lastSynced = Instant.now())
                     }
+                    if (silent) {
+                        if (received > 0 && !AppVisibility.foreground) {
+                            Notifications.incoming(getApplication(), received)
+                        }
+                        return@onSuccess
+                    }
                     val parts = buildList {
                         if (received > 0) add("$received new")
                         if (delivered > 0) add("$delivered delivered")
@@ -217,7 +303,7 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
                         banner("Sync complete · ${parts.joinToString(", ")}.", Tone.Success)
                     }
                 }
-                .onFailure { fail(it) }
+                .onFailure { if (!silent) fail(it) else _state.update { state -> state.copy(syncing = false) } }
         }
     }
 
@@ -236,6 +322,127 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
                 banner("${contact.displayName} is now a verified contact.", Tone.Success)
             }.onFailure { fail(it) }
         }
+    }
+
+    /** Encrypt, upload and send one local file to a verified contact. */
+    fun sendFile(peerId: String, uri: Uri) {
+        if (_state.value.busy) return
+        _state.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            runCatching {
+                val staged = withContext(Dispatchers.IO) { stageFile(uri) }
+                api.call("send_file") {
+                    put("peer_id", peerId)
+                    put("name", staged.name)
+                    put("mime", staged.mime)
+                    put("path", staged.file.absolutePath)
+                }
+            }.onSuccess { data ->
+                refreshNow()
+                _state.update { it.copy(busy = false) }
+                val queued = data.optString("error").takeIf { it.isNotBlank() && it != "null" }
+                if (queued != null) {
+                    banner("File sealed and queued. It will retry automatically.", Tone.Info)
+                } else {
+                    banner("File sealed and delivered.", Tone.Success)
+                }
+            }.onFailure { fail(it) }
+        }
+    }
+
+    /** Download, decrypt and verify an incoming attachment into the cache. */
+    fun downloadAttachment(message: Message, onReady: (File, String) -> Unit) {
+        val file = message.file ?: return
+        viewModelScope.launch {
+            runCatching {
+                val safe = file.name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+                val target = File(
+                    getApplication<Application>().cacheDir,
+                    "in-${file.id.take(8)}-$safe",
+                )
+                if (!target.exists() || target.length() != file.size) {
+                    api.call("fetch_attachment") {
+                        put("body", message.body)
+                        put("path", target.absolutePath)
+                    }
+                }
+                onReady(target, file.mime)
+            }.onFailure {
+                banner("Attachment unavailable: ${it.message ?: "relay error"}", Tone.Error)
+            }
+        }
+    }
+
+    /** Publish or withdraw this identity's signed directory record. */
+    fun publishDirectory(listed: Boolean, onResult: (Boolean) -> Unit = {}) {
+        _state.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            runCatching {
+                api.call("publish_directory") { put("listed", listed) }
+            }.onSuccess {
+                _state.update { state -> state.copy(busy = false) }
+                banner(
+                    if (listed) "You are discoverable as ${_state.value.identity?.handle ?: "your handle"}."
+                    else "Directory listing withdrawn.",
+                    Tone.Success,
+                )
+                onResult(true)
+            }.onFailure {
+                fail(it)
+                onResult(false)
+            }
+        }
+    }
+
+    /** Resolve @handle on the relay directory and add the verified contact. */
+    fun addContactByHandle(handle: String, onSuccess: () -> Unit = {}) {
+        val trimmed = handle.trim()
+        if (trimmed.isEmpty() || _state.value.busy) return
+        _state.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            runCatching {
+                api.call("add_directory_contact") { put("handle", trimmed) }
+            }.onSuccess { data ->
+                val contact = data.toContact()
+                refreshNow()
+                _state.update { it.copy(busy = false) }
+                onSuccess()
+                banner("${contact.displayName} is now a verified contact.", Tone.Success)
+            }.onFailure { fail(it) }
+        }
+    }
+
+    private data class StagedFile(val file: File, val name: String, val mime: String)
+
+    private fun stageFile(uri: Uri): StagedFile {
+        val resolver = getApplication<Application>().contentResolver
+        var name = "attachment"
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0) cursor.getString(index)?.takeIf { it.isNotBlank() }?.let { name = it }
+            }
+        }
+        val mime = resolver.getType(uri)
+            ?: MimeTypeMap.getSingleton()
+                .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+            ?: "application/octet-stream"
+        val target = File(
+            getApplication<Application>().cacheDir,
+            "send-${UUID.randomUUID()}-${name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(60)}",
+        )
+        resolver.openInputStream(uri)?.use { input ->
+            target.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
+        } ?: error("The selected file could not be read.")
+        if (target.length() > 8L * 1024 * 1024) {
+            target.delete()
+            error("Files must be 8 MiB or smaller.")
+        }
+        if (target.length() == 0L) {
+            target.delete()
+            error("The selected file is empty.")
+        }
+        return StagedFile(target, name, mime)
     }
 
     /**
@@ -550,14 +757,27 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
         _state.update { if (it.banner?.id == id) it.copy(banner = null) else it }
     }
 
+    /** Surface a one-off message from the Activity-level session UI. */
+    fun announce(message: String, tone: Tone = Tone.Info) {
+        banner(message, tone)
+    }
+
     private fun applyBootstrap(data: org.json.JSONObject) {
         val contacts = data.optJSONArray("contacts").toContactList()
         val messages = data.optJSONArray("messages").toMessageList()
         val spaces = data.optJSONArray("spaces").toSpaceSummaryList()
+        val identity = data.optJSONObject("identity")?.toIdentity()
+        val profile = data.optJSONObject("profile")?.toProfile()
+        if (identity != null) {
+            session.rememberIdentity(
+                profile?.displayName ?: identity.displayName,
+                profile?.handle ?: identity.handle,
+            )
+        }
         _state.update {
             it.copy(
-                identity = data.optJSONObject("identity")?.toIdentity(),
-                profile = data.optJSONObject("profile")?.toProfile(),
+                identity = identity,
+                profile = profile,
                 contacts = contacts,
                 messages = messages,
                 spaces = spaces,

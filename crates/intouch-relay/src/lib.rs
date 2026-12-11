@@ -6,15 +6,16 @@ use std::time::Duration as StdDuration;
 
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{Path as AxumPath, State},
-    http::StatusCode,
+    http::{StatusCode, header},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
 use chrono::Utc;
 use intouch_core::relay_client::{AckRequest, FetchRequest, RelayInfo};
-use intouch_core::{Envelope, Error as CoreError, VERSION};
-use rusqlite::{Connection, params};
+use intouch_core::{DirectoryRecord, Envelope, Error as CoreError, VERSION};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tower_http::limit::RequestBodyLimitLayer;
@@ -33,6 +34,8 @@ const SHORT_CODE_LEN: usize = 8;
 pub struct RelayConfig {
     pub database_path: String,
     pub max_envelope_bytes: usize,
+    /// Largest encrypted attachment the relay will store (8 MiB by default).
+    pub max_blob_bytes: usize,
     pub max_envelopes_per_recipient: i64,
     /// Optional NATS URL used for real-time fan-out between relay instances.
     pub nats_url: Option<String>,
@@ -45,6 +48,7 @@ impl Default for RelayConfig {
         Self {
             database_path: "intouch-relay.db".into(),
             max_envelope_bytes: 128 * 1024,
+            max_blob_bytes: 8 * 1024 * 1024,
             max_envelopes_per_recipient: 10_000,
             nats_url: std::env::var("INTOUCH_RELAY_NATS_URL")
                 .ok()
@@ -61,6 +65,7 @@ pub struct RelayState {
     db: Arc<Mutex<Connection>>,
     replay: Arc<Mutex<HashMap<String, i64>>>,
     pub max_envelope_bytes: usize,
+    pub max_blob_bytes: usize,
     max_envelopes_per_recipient: i64,
     started_at: chrono::DateTime<Utc>,
     public_url: Option<String>,
@@ -98,7 +103,23 @@ impl RelayState {
                  hits INTEGER NOT NULL DEFAULT 0
              );
              CREATE INDEX IF NOT EXISTS short_links_expiry
-                 ON short_links (expires_at);",
+                 ON short_links (expires_at);
+             CREATE TABLE IF NOT EXISTS blobs (
+                 id TEXT PRIMARY KEY,
+                 body BLOB NOT NULL,
+                 size INTEGER NOT NULL,
+                 created_at TEXT NOT NULL,
+                 expires_at TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS blobs_expiry
+                 ON blobs (expires_at);
+             CREATE TABLE IF NOT EXISTS users (
+                 handle TEXT PRIMARY KEY,
+                 identity_id TEXT NOT NULL,
+                 record_json TEXT NOT NULL,
+                 updated_at TEXT NOT NULL,
+                 listed INTEGER NOT NULL
+             );",
         )?;
         let bus = config.nats_url.as_deref().and_then(NatsBus::connect);
         if let Some(bus) = &bus {
@@ -108,6 +129,7 @@ impl RelayState {
             db: Arc::new(Mutex::new(conn)),
             replay: Arc::new(Mutex::new(HashMap::new())),
             max_envelope_bytes: config.max_envelope_bytes,
+            max_blob_bytes: config.max_blob_bytes,
             max_envelopes_per_recipient: config.max_envelopes_per_recipient,
             started_at: Utc::now(),
             public_url: config
@@ -202,7 +224,10 @@ impl From<rusqlite::Error> for ApiError {
 }
 
 pub fn app(state: RelayState) -> Router {
-    let body_limit = state.max_envelope_bytes.saturating_add(16 * 1024);
+    let body_limit = state
+        .max_envelope_bytes
+        .saturating_add(16 * 1024)
+        .max(state.max_blob_bytes.saturating_add(1024));
     Router::new()
         .route("/", get(root))
         .route("/health", get(health))
@@ -211,6 +236,8 @@ pub fn app(state: RelayState) -> Router {
         .route("/v1/fetch", post(fetch_envelopes))
         .route("/v1/ack", post(ack_envelopes))
         .route("/v1/shorten", post(shorten))
+        .route("/v1/blobs/{id}", post(put_blob).put(put_blob).get(get_blob))
+        .route("/v1/users/{handle}", get(get_user).put(put_user))
         .route("/v1/s/{code}", get(fetch_short))
         .route("/s/{code}", get(short_landing))
         .layer(RequestBodyLimitLayer::new(body_limit))
@@ -223,6 +250,92 @@ pub async fn run(addr: SocketAddr, state: RelayState) -> anyhow::Result<()> {
     tracing::info!(%addr, version = VERSION, "InTouch relay listening");
     axum::serve(listener, app(state)).await?;
     Ok(())
+}
+
+/// Publish one signed handle record. A handle stays bound to the first
+/// identity that claimed it, and only newer records from that identity win.
+async fn put_user(
+    State(state): State<RelayState>,
+    AxumPath(handle): AxumPath<String>,
+    Json(record): Json<DirectoryRecord>,
+) -> Result<StatusCode, ApiError> {
+    record.verify()?;
+    let canonical = intouch_core::identity::validate_handle(&handle)?;
+    if record.handle != canonical {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "record handle does not match the path",
+        ));
+    }
+    let existing: Option<(String, String)> = {
+        let conn = state.connection()?;
+        conn.query_row(
+            "SELECT identity_id, updated_at FROM users WHERE handle = ?1",
+            params![canonical],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+    };
+    if let Some((identity_id, updated_at)) = existing {
+        if identity_id != record.identity_id {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "that handle belongs to another identity",
+            ));
+        }
+        let previous = chrono::DateTime::parse_from_rfc3339(&updated_at)
+            .map(|value| value.with_timezone(&Utc))
+            .unwrap_or(record.updated_at);
+        if record.updated_at <= previous {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "a newer directory record is already published",
+            ));
+        }
+    }
+    let json = serde_json::to_string(&record)
+        .map_err(|error| ApiError::internal(format!("could not store record: {error}")))?;
+    {
+        let conn = state.connection()?;
+        conn.execute(
+            "INSERT OR REPLACE INTO users (handle, identity_id, record_json, updated_at, listed)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                canonical,
+                record.identity_id,
+                json,
+                record.updated_at.to_rfc3339(),
+                record.listed as i64,
+            ],
+        )?;
+    }
+    Ok(StatusCode::OK)
+}
+
+async fn get_user(
+    State(state): State<RelayState>,
+    AxumPath(handle): AxumPath<String>,
+) -> Result<Json<DirectoryRecord>, ApiError> {
+    let canonical = intouch_core::identity::validate_handle(&handle)?;
+    let row: Option<(String, bool)> = {
+        let conn = state.connection()?;
+        conn.query_row(
+            "SELECT record_json, listed FROM users WHERE handle = ?1",
+            params![canonical],
+            |row| Ok((row.get(0)?, row.get::<_, i64>(1)? != 0)),
+        )
+        .optional()?
+    };
+    let Some((json, listed)) = row else {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "handle not found"));
+    };
+    if !listed {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "handle is not listed"));
+    }
+    let record: DirectoryRecord = serde_json::from_str(&json)
+        .map_err(|error| ApiError::internal(format!("stored record is invalid: {error}")))?;
+    record.verify()?;
+    Ok(Json(record))
 }
 
 async fn root(State(state): State<RelayState>) -> impl IntoResponse {
@@ -238,6 +351,8 @@ async fn root(State(state): State<RelayState>) -> impl IntoResponse {
             "/v1/fetch",
             "/v1/ack",
             "/v1/shorten",
+            "/v1/blobs/{id}",
+            "/v1/users/{handle}",
             "/v1/s/{code}",
             "/s/{code}"
         ]
@@ -248,12 +363,101 @@ async fn health() -> impl IntoResponse {
     (StatusCode::OK, "ok")
 }
 
+/// Store one opaque, already-encrypted attachment. Identifiers are random
+/// UUIDs supplied by the sender; the relay never holds a decryption key.
+async fn put_blob(
+    State(state): State<RelayState>,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Result<StatusCode, ApiError> {
+    if uuid::Uuid::parse_str(&id).is_err() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "attachment identifier must be a UUID",
+        ));
+    }
+    if body.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "attachment body is empty",
+        ));
+    }
+    if body.len() > state.max_blob_bytes {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "attachment exceeds the relay limit",
+        ));
+    }
+    let now = Utc::now();
+    let expires = now + chrono::Duration::days(30);
+    {
+        let conn = state.connection()?;
+        conn.execute(
+            "DELETE FROM blobs WHERE expires_at < ?1",
+            params![now.to_rfc3339()],
+        )?;
+        conn.execute(
+            "INSERT OR REPLACE INTO blobs (id, body, size, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                id,
+                body.to_vec(),
+                body.len() as i64,
+                now.to_rfc3339(),
+                expires.to_rfc3339(),
+            ],
+        )?;
+    }
+    if let Some(bus) = state.bus.as_ref() {
+        bus.publish(
+            "intouch.relay.blob",
+            json!({ "type": "blob.stored", "id": id }).to_string(),
+        );
+    }
+    Ok(StatusCode::CREATED)
+}
+
+async fn get_blob(
+    State(state): State<RelayState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, ApiError> {
+    let body: Option<(Vec<u8>, String)> = {
+        let conn = state.connection()?;
+        conn.query_row(
+            "SELECT body, expires_at FROM blobs WHERE id = ?1",
+            params![id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+    };
+    let Some((bytes, expires_at)) = body else {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "attachment not found"));
+    };
+    let expires_at = chrono::DateTime::parse_from_rfc3339(&expires_at)
+        .map_err(|_| ApiError::internal("stored attachment has an invalid expiry"))?
+        .with_timezone(&Utc);
+    if expires_at < Utc::now() {
+        let conn = state.connection()?;
+        conn.execute("DELETE FROM blobs WHERE id = ?1", params![id])?;
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "attachment expired"));
+    }
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CONTENT_LENGTH, bytes.len())
+        .body(axum::body::Body::from(bytes))
+        .map_err(|error| {
+            ApiError::internal(format!("could not build attachment response: {error}"))
+        })
+}
+
 async fn info(State(state): State<RelayState>) -> impl IntoResponse {
     Json(RelayInfo {
         name: "InTouch Relay".into(),
         version: VERSION.into(),
         protocol_version: intouch_core::PROTOCOL_VERSION,
         max_envelope_bytes: state.max_envelope_bytes,
+        max_blob_bytes: state.max_blob_bytes,
         max_envelopes_per_recipient: state.max_envelopes_per_recipient,
     })
 }
@@ -500,7 +704,7 @@ async fn short_landing(
 font:16px/1.5 system-ui,sans-serif;background:#0b0f0c;color:#eaf7d4}}\
 main{{max-width:22rem;padding:2rem;text-align:center}}\
 a{{display:inline-block;margin-top:1.25rem;padding:.9rem 1.6rem;border-radius:999px;\
-background:#c8ff4d;color:#0b0f0c;font-weight:650;text-decoration:none}}\
+background:#b4e82f;color:#0b0f0c;font-weight:650;text-decoration:none}}\
 p{{color:#9fb08a}}</style></head><body><main>\
 <h1>Open in InTouch</h1><p>This is a short, private link. It opens in the app.</p>\
 <a href=\"{escaped}\">Open InTouch</a>\
@@ -606,5 +810,146 @@ mod tests {
         assert_eq!(envelopes.len(), 1);
         let fetched: Envelope = serde_json::from_value(envelopes[0].clone()).unwrap();
         assert_eq!(fetched.open(&bob).unwrap(), "hello");
+    }
+
+    #[tokio::test]
+    async fn blob_round_trips_and_rejects_bad_ids() {
+        let (state, _dir) = test_state().await;
+        let app = app(state);
+        let id = uuid::Uuid::new_v4().to_string();
+        let payload = b"sealed-ciphertext".to_vec();
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/v1/blobs/{id}"))
+                    .header(header::CONTENT_TYPE, "application/octet-stream")
+                    .body(Body::from(payload.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/blobs/{id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(bytes.to_vec(), payload);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/blobs/not-a-uuid")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn directory_pins_handles_and_honours_withdrawal() {
+        let (state, _dir) = test_state().await;
+        let app = app(state);
+        let alice = Identity::new("alice", "Alice").unwrap();
+        let mut record =
+            intouch_core::directory::DirectoryRecord::new(&alice, "http://127.0.0.1:8788", true)
+                .unwrap();
+        record.sign(&alice).unwrap();
+        let handle = record.handle.clone();
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/v1/users/{handle}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&record).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/users/{handle}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let resolved: intouch_core::directory::DirectoryRecord =
+            serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(resolved.identity_id, record.identity_id);
+        resolved.verify().unwrap();
+
+        let bob = Identity::new("bob", "Bob").unwrap();
+        let mut squatter = record.clone();
+        squatter.identity_id = bob.id().as_str().to_string();
+        squatter.display_name = "Bob".into();
+        squatter.signing_key = bob.public().signing_key;
+        squatter.encryption_key = bob.public().encryption_key;
+        squatter.updated_at = record.updated_at + chrono::Duration::seconds(5);
+        squatter.sign(&bob).unwrap();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/v1/users/{handle}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&squatter).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+
+        let mut withdrawn = record.clone();
+        withdrawn.listed = false;
+        withdrawn.updated_at = record.updated_at + chrono::Duration::seconds(10);
+        withdrawn.sign(&alice).unwrap();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/v1/users/{handle}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&withdrawn).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/users/{handle}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 }

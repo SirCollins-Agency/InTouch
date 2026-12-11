@@ -1,10 +1,15 @@
 package agency.oneorigin.intouch
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -20,9 +25,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,13 +40,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.core.content.FileProvider
+import androidx.fragment.app.FragmentActivity
 import agency.oneorigin.intouch.ui.AddContactSheet
 import agency.oneorigin.intouch.ui.BannerHost
 import agency.oneorigin.intouch.ui.BrandMark
+import agency.oneorigin.intouch.ui.CoachAnchors
+import agency.oneorigin.intouch.ui.CoachMarks
+import agency.oneorigin.intouch.ui.CoachStep
 import agency.oneorigin.intouch.ui.ContactSheet
 import agency.oneorigin.intouch.ui.ConversationScreen
 import agency.oneorigin.intouch.ui.CreateSpaceSheet
@@ -49,20 +63,32 @@ import agency.oneorigin.intouch.ui.JoinSpaceSheet
 import agency.oneorigin.intouch.ui.ProfileSheet
 import agency.oneorigin.intouch.ui.RelaySheet
 import agency.oneorigin.intouch.ui.SpaceScreen
+import agency.oneorigin.intouch.ui.WelcomeSlides
 import agency.oneorigin.intouch.ui.theme.InTouchTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        Notifications.ensureChannel(this)
         IntentBus.publish(intent)
         setContent {
             InTouchTheme {
                 InTouchApp()
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        AppVisibility.foreground = true
+    }
+
+    override fun onStop() {
+        AppVisibility.foreground = false
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -108,6 +134,35 @@ private sealed interface Sheet {
 private fun InTouchApp() {
     val viewModel: InTouchViewModel = viewModel()
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val activity = context as? FragmentActivity
+    val session = viewModel.session
+    val biometrics = remember(activity) { activity?.let { Biometrics(it, session) } }
+    var quickUnlockEnabled by remember { mutableStateOf(biometrics?.enrolled() == true) }
+    val quickUnlockAvailable = remember { biometrics?.supported() == true }
+    var quickUnlockError by remember { mutableStateOf<String?>(null) }
+    var quickUnlockDialog by remember { mutableStateOf(false) }
+    var discoverable by remember { mutableStateOf(session.discoverable) }
+    var welcomeSeen by remember { mutableStateOf(session.onboardingSeen) }
+    var coachSeen by remember { mutableStateOf(session.tourSeen) }
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { }
+    LaunchedEffect(state.phase) {
+        if (state.phase == Phase.Unlocked &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    var coachVisible by remember { mutableStateOf(false) }
+    val coachAnchors = remember { CoachAnchors() }
+    val knownName = remember(state.phase, state.profile) { session.knownName }
+    val knownHandle = remember(state.phase, state.profile) { session.knownHandle }
     val active = state.activeContact
     val activeSpace = state.activeSpace
     val clipboard = LocalClipboardManager.current
@@ -160,19 +215,125 @@ private fun InTouchApp() {
         }
     }
 
+    // The concise first-run tour appears once, after the first successful
+    // unlock, then never again.
+    LaunchedEffect(state.phase) {
+        if (state.phase == Phase.Unlocked && !coachSeen) coachVisible = true
+    }
+
+    // Offer one-touch re-entry once the person is safely inside.
+    LaunchedEffect(
+        state.phase,
+        state.hasVault,
+        quickUnlockEnabled,
+        quickUnlockAvailable,
+        coachVisible,
+        quickUnlockDialog,
+    ) {
+        if (state.phase == Phase.Unlocked &&
+            state.hasVault &&
+            quickUnlockAvailable &&
+            !quickUnlockEnabled &&
+            !session.quickUnlockPrompted &&
+            !coachVisible &&
+            !quickUnlockDialog
+        ) {
+            quickUnlockDialog = true
+        }
+    }
+
+    val dismissQuickUnlockPrompt = {
+        session.quickUnlockPrompted = true
+        quickUnlockDialog = false
+    }
+
+    val enableQuickUnlock = {
+        quickUnlockDialog = false
+        val bio = biometrics
+        if (bio == null || !bio.supported()) {
+            session.quickUnlockPrompted = true
+            viewModel.announce("Quick unlock is not available on this device.")
+        } else {
+            viewModel.exportKey(
+                onReady = { key ->
+                    bio.enroll(key) { ok, message ->
+                        if (ok) {
+                            quickUnlockEnabled = true
+                            quickUnlockError = null
+                            viewModel.announce(
+                                "Quick unlock is on. One touch next time.",
+                                Tone.Success,
+                            )
+                        } else {
+                            session.quickUnlockPrompted = true
+                            if (message != null) viewModel.announce(message, Tone.Error)
+                        }
+                    }
+                },
+                onError = { message ->
+                    session.quickUnlockPrompted = true
+                    viewModel.announce(message, Tone.Error)
+                },
+            )
+        }
+    }
+
+    val requestQuickUnlock = {
+        quickUnlockError = null
+        val bio = biometrics
+        if (bio == null) {
+            quickUnlockError = "Biometric unlock is unavailable."
+        } else {
+            bio.unlock(
+                onKey = { key ->
+                    viewModel.unlockWithKey(key) { ok ->
+                        if (ok) {
+                            quickUnlockError = null
+                        } else {
+                            bio.disable()
+                            quickUnlockEnabled = false
+                            quickUnlockError =
+                                "Quick unlock needs to be set up again. Use your passphrase."
+                        }
+                    }
+                },
+                onFallback = { message ->
+                    if (!bio.enrolled()) quickUnlockEnabled = false
+                    if (message != null) quickUnlockError = message
+                },
+            )
+        }
+    }
+
     BackHandler(enabled = activeSpace != null) { viewModel.closeSpace() }
     BackHandler(enabled = activeSpace == null && active != null) { viewModel.clearPeer() }
 
     Box(Modifier.fillMaxSize()) {
         when {
             state.loading -> SplashScreen()
+            !state.hasVault && !welcomeSeen -> WelcomeSlides(
+                onDone = {
+                    session.onboardingSeen = true
+                    welcomeSeen = true
+                },
+            )
             state.phase == Phase.Locked || state.identity == null -> GateScreen(
                 busy = state.busy,
                 hasVault = state.hasVault,
+                knownName = knownName,
+                knownHandle = knownHandle,
+                quickUnlockReady = quickUnlockEnabled,
+                quickUnlockSupported = quickUnlockAvailable,
+                quickUnlockError = quickUnlockError,
                 onCreate = { handle, name, passphrase, relay ->
                     viewModel.createIdentity(handle, name, passphrase, relay)
                 },
-                onUnlock = viewModel::unlock,
+                onUnlock = { passphrase ->
+                    quickUnlockError = null
+                    viewModel.unlock(passphrase)
+                },
+                onQuickUnlock = requestQuickUnlock,
+                onReset = viewModel::resetVault,
             )
             else -> AnimatedContent(
                 targetState = when {
@@ -204,6 +365,7 @@ private fun InTouchApp() {
                             sheet = Sheet.JoinSpace()
                         },
                         onOpenSpace = viewModel::openSpace,
+                        anchors = coachAnchors,
                     )
 
                     Screen.Conversation -> active?.let { contact ->
@@ -214,6 +376,28 @@ private fun InTouchApp() {
                             onBack = viewModel::clearPeer,
                             onSend = { body, onSent ->
                                 viewModel.send(contact.id, body, onSent)
+                            },
+                            onSendFile = { uri -> viewModel.sendFile(contact.id, uri) },
+                            onOpenFile = { message ->
+                                viewModel.downloadAttachment(message) { file, mime ->
+                                    runCatching {
+                                        val uri = FileProvider.getUriForFile(
+                                            context,
+                                            "${context.packageName}.files",
+                                            file,
+                                        )
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW)
+                                                .setDataAndType(uri, mime)
+                                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                                        )
+                                    }.onFailure {
+                                        viewModel.announce(
+                                            "No app on this device can open that file yet.",
+                                            Tone.Info,
+                                        )
+                                    }
+                                }
                             },
                             onInfo = { sheet = Sheet.ContactInfo(contact) },
                         )
@@ -246,6 +430,33 @@ private fun InTouchApp() {
                 .align(Alignment.TopCenter)
                 .statusBarsPadding(),
         )
+
+        if (coachVisible && state.phase == Phase.Unlocked) {
+            CoachMarks(
+                steps = listOf(
+                    CoachStep(
+                        target = { coachAnchors.profile },
+                        title = "This is you",
+                        body = "Tap your avatar to shape your profile, status and links.",
+                    ),
+                    CoachStep(
+                        target = { coachAnchors.spaces },
+                        title = "Spaces hold the work",
+                        body = "Channels for projects, groups and quiet coordination.",
+                    ),
+                    CoachStep(
+                        target = { coachAnchors.invite },
+                        title = "One link is enough",
+                        body = "Invite anyone — no account, no phone number.",
+                    ),
+                ),
+                onDone = {
+                    coachVisible = false
+                    coachSeen = true
+                    session.tourSeen = true
+                },
+            )
+        }
     }
 
     when (val current = sheet) {
@@ -281,10 +492,15 @@ private fun InTouchApp() {
             initialLink = addPrefill,
             busy = state.busy,
             error = sheetError,
-            onAdd = { link ->
-                viewModel.addContact(link) {
+            onAdd = { input ->
+                val done = {
                     sheet = null
                     addPrefill = null
+                }
+                if (Regex("^@?[A-Za-z0-9._-]{2,32}$").matches(input)) {
+                    viewModel.addContactByHandle(input, done)
+                } else {
+                    viewModel.addContact(input, done)
                 }
             },
             onDismiss = {
@@ -338,12 +554,32 @@ private fun InTouchApp() {
                 outboxCount = state.outboxCount,
                 messageCount = state.messages.size,
                 contactCount = state.contacts.size,
+                quickUnlockEnabled = quickUnlockEnabled,
+                quickUnlockSupported = quickUnlockAvailable,
+                discoverable = discoverable,
                 busy = state.busy,
                 error = sheetError,
                 onSave = { profile, onSaved -> viewModel.saveProfile(profile, onSaved) },
                 onPresence = viewModel::setPresence,
                 onShare = { sheet = Sheet.Invite },
                 onRelay = { sheet = Sheet.Relay },
+                onQuickUnlock = {
+                    if (quickUnlockEnabled) {
+                        biometrics?.disable()
+                        quickUnlockEnabled = false
+                        viewModel.announce("Quick unlock is off.")
+                    } else if (quickUnlockAvailable) {
+                        quickUnlockDialog = true
+                    }
+                },
+                onDirectory = { listed ->
+                    viewModel.publishDirectory(listed) { ok ->
+                        if (ok) {
+                            discoverable = listed
+                            session.discoverable = listed
+                        }
+                    }
+                },
                 onLock = {
                     sheet = null
                     viewModel.lock()
@@ -357,6 +593,25 @@ private fun InTouchApp() {
             onDismiss = { sheet = null },
             onCopyId = {
                 clipboard.setText(AnnotatedString(current.contact.id))
+            },
+        )
+    }
+
+    if (quickUnlockDialog) {
+        AlertDialog(
+            onDismissRequest = dismissQuickUnlockPrompt,
+            title = { Text("Unlock in one touch?") },
+            text = {
+                Text(
+                    "Use your fingerprint or face next time. Your passphrase stays the " +
+                        "only recovery — the vault key is sealed by Android Keystore on this device.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = enableQuickUnlock) { Text("Turn on") }
+            },
+            dismissButton = {
+                TextButton(onClick = dismissQuickUnlockPrompt) { Text("Not now") }
             },
         )
     }

@@ -24,14 +24,14 @@ import androidx.compose.ui.unit.sp
 // primary actions, outgoing messages and Space energy. Iris, mint and amber
 // remain as supporting notes so the interface stays legible and calm rather
 // than monochrome.
-private val Lime100 = Color(0xFFF3FFD9)
-private val Lime200 = Color(0xFFE6FFAE)
-private val Lime300 = Color(0xFFD8FF7C)
-private val Lime400 = Color(0xFFC8FF4D)
-private val Lime500 = Color(0xFFB4F02F)
-private val Lime600 = Color(0xFF8FCC1E)
-private val Lime700 = Color(0xFF5F8B10)
-private val Lime900 = Color(0xFF25360A)
+private val Lime100 = Color(0xFFEFFBD2)
+private val Lime200 = Color(0xFFDEF6A6)
+private val Lime300 = Color(0xFFCBEF70)
+private val Lime400 = Color(0xFFB4E82F)
+private val Lime500 = Color(0xFF9FD31F)
+private val Lime600 = Color(0xFF7CB013)
+private val Lime700 = Color(0xFF557A0C)
+private val Lime900 = Color(0xFF1F2E07)
 
 private val Iris200 = Color(0xFFD3C9FF)
 private val Iris300 = Color(0xFFB4A6FF)
@@ -148,7 +148,7 @@ private val LightExtended = InTouchColors(
     chatBackground = Color(0xFFF5F9ED),
     lime = Lime600,
     onLime = Color(0xFF111A05),
-    limeContainer = Color(0xFFE9FFC2),
+    limeContainer = Color(0xFFE4F7BE),
     onLimeContainer = Lime900,
     presenceActive = Lime600,
     presenceAway = Amber600,
@@ -206,7 +206,7 @@ private val DarkScheme = darkColorScheme(
 private val LightScheme = lightColorScheme(
     primary = Lime700,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFE9FFC2),
+    primaryContainer = Color(0xFFE4F7BE),
     onPrimaryContainer = Lime900,
     inversePrimary = Lime400,
     secondary = Iris600,

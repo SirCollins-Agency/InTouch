@@ -9,6 +9,9 @@ use std::collections::BTreeSet;
 
 use uuid::Uuid;
 
+use crate::attachment::{
+    FILE_CONTENT_TYPE, FilePayload, MAX_ATTACHMENT_BYTES, open_file, seal_file,
+};
 use crate::space::{
     ChannelKind, Permission, SPACE_MESSAGE_CONTENT_TYPE, SpaceMessage, SpaceMessageRecord,
 };
@@ -33,6 +36,17 @@ pub struct SendOutcome {
     /// True when the relay accepted the envelope immediately.
     pub delivered: bool,
     /// Relay or network error when the message was queued instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Result of sending one encrypted file.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct FileSendOutcome {
+    pub message: StoredMessage,
+    pub delivered: bool,
+    pub size: u64,
+    pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -91,6 +105,70 @@ pub async fn send_message(
         error,
         message,
     })
+}
+
+/// Encrypt, upload and deliver one file to a verified contact.
+///
+/// The ciphertext is stored under a random identifier on the contact's relay.
+/// Only the envelope, which carries the decryption key, reveals that the file
+/// exists. When the blob upload fails the message is not created, so the user
+/// can retry without leaving a dangling file card in the thread.
+pub async fn send_file(
+    vault: &Vault,
+    contact: &Contact,
+    name: &str,
+    mime: &str,
+    bytes: &[u8],
+    relay_override: Option<&str>,
+) -> Result<FileSendOutcome> {
+    if bytes.len() > MAX_ATTACHMENT_BYTES {
+        return Err(crate::Error::InvalidEnvelope(format!(
+            "files must be {} MiB or smaller",
+            MAX_ATTACHMENT_BYTES / (1024 * 1024)
+        )));
+    }
+    let relay_url = relay_override
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(&contact.relay_url)
+        .to_string();
+    let client = RelayClient::new(&relay_url)?;
+    let blob_id = Uuid::new_v4().to_string();
+    let sealed = seal_file(&blob_id, name, mime, bytes, &relay_url)?;
+    client.put_blob(&blob_id, sealed.ciphertext).await?;
+
+    let body = sealed.payload.to_json()?;
+    let envelope = Envelope::seal_with_type(vault.identity(), contact, &body, FILE_CONTENT_TYPE)?;
+    let mut message = vault.insert_outgoing(contact, &body, &envelope, "queued")?;
+    vault.enqueue_outbox(&envelope, &relay_url)?;
+
+    let error = match client.post_envelope(&envelope).await {
+        Ok(()) => {
+            vault.mark_outbox_sent(envelope.id())?;
+            message.status = "sent".into();
+            None
+        }
+        Err(error) => {
+            vault.mark_outbox_failed(envelope.id(), &error.to_string())?;
+            Some(error.to_string())
+        }
+    };
+
+    Ok(FileSendOutcome {
+        message,
+        delivered: error.is_none(),
+        size: sealed.payload.size,
+        name: sealed.payload.name,
+        error,
+    })
+}
+
+/// Download and verify one file message body. Returns the plaintext bytes.
+pub async fn fetch_attachment(body: &str) -> Result<Vec<u8>> {
+    let payload = FilePayload::from_json(body)?;
+    let client = RelayClient::new(&payload.relay)?;
+    let ciphertext = client.get_blob(&payload.id).await?;
+    open_file(&payload, &ciphertext)
 }
 
 /// Post to a Space channel and fan the sealed payload out to every member.

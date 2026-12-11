@@ -1,28 +1,34 @@
-# InTouch v0.2
+# InTouch v0.3
 
 **Connect. Communicate. Collaborate. Coordinate.**
 
 InTouch is a local-first, end-to-end encrypted messenger and Spaces platform for
 Android, with a Rust systems core, a CLI and a store-and-forward relay. It implements
-the identity, envelope, storage, profile and Space layers of the
+the Ring 0 foundation, the Ring 1 core and identity surface, and the Ring 2 Space
+engine of the
 [InTouch Blueprint v0.0.1](https://github.com/SirCollins-Agency/InTouch/blob/main/docs/BLUEPRINT.md).
 
 ## Download
 
-**Android 8.0+ — [InTouch v0.2 APK](https://github.com/SirCollins-Agency/InTouch/releases/download/v0.2.0/InTouch-v0.2.0-android.apk)** · dual-ABI (32- and 64-bit ARM), signed with the InTouch distribution key.
+**Android 8.0+ — [InTouch v0.3 APK](https://github.com/SirCollins-Agency/InTouch/releases/download/v0.3.0/InTouch-v0.3.0-android.apk)** · dual-ABI (32- and 64-bit ARM), signed with the InTouch distribution key.
 
-A smaller [ARM64-only APK](https://github.com/SirCollins-Agency/InTouch/releases/download/v0.2.0/InTouch-v0.2.0-android-arm64.apk)
+A smaller [ARM64-only APK](https://github.com/SirCollins-Agency/InTouch/releases/download/v0.3.0/InTouch-v0.3.0-android-arm64.apk)
 is also attached. The arm64-only build is produced locally for the immediate release;
 the universal dual-ABI (`arm64-v8a` + `armeabi-v7a`) build is produced by the release
 CI pipeline so 32-bit devices are covered too; see [distribution](docs/DISTRIBUTION.md).
 
-The APK is published on the [v0.2.0 release](https://github.com/SirCollins-Agency/InTouch/releases/tag/v0.2.0)
+The APK is published on the [v0.3.0 release](https://github.com/SirCollins-Agency/InTouch/releases/tag/v0.3.0)
 beside its `.sha256` checksum. Allow "install unknown apps" for your browser or file
 manager, then sideload it — there is no store involved.
 
 ## Highlights
 
-- **Lime Signal design** — a lime-first palette (`#C8FF4D`) with iris, mint and amber
+- **Effortless re-entry** — three welcome slides, a one-time coach-mark tour, and
+  biometric quick unlock that reopens the same vault without the passphrase. The
+  passphrase stays the only recovery path and is never stored.
+- **Ring 1 complete** — encrypted file transfer up to 8 MiB, an opt-in signed handle
+  directory, local notifications, safety-number verification and a clean reset flow.
+- **Lime Signal design** — a deeper lime-first palette (`#B4E82F`) with iris, mint and amber
   support tones, built for calm contrast in dark and light.
 - **Structured profiles** — avatar, presence, status, pronouns, location, bio and
   ordered links in one deliberate, editable profile card.
@@ -162,7 +168,7 @@ docker run --rm -p 8788:8788 -v intouch-relay-data:/data \
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md)
-- [v0.2 release notes](docs/releases/v0.2.0.md)
+- [v0.3 release notes](docs/releases/v0.3.0.md)
 - [v0.01 foundation notes](docs/V0.01.md)
 - [Threat model](docs/THREAT_MODEL.md)
 - [Distribution](docs/DISTRIBUTION.md)
@@ -172,16 +178,18 @@ docker run --rm -p 8788:8788 -v intouch-relay-data:/data \
 
 ## Status and scope
 
-InTouch is being built in rings. v0.1 delivered the Ring 0 foundation; v0.2 delivers
-Ring 2, Spaces and real-time coordination, on top of it. Direct iroh transport, PKARR
-discovery, MLS group messaging, live voice/video stages, media messages, multi-device
-sync and a native iOS client are planned but not included. On-device intelligence
-(QVAC) is Ring 3: the adapter seam exists, but no models ship. See
-[ARCHITECTURE.md](docs/ARCHITECTURE.md) §10 for the deferred-work table.
+InTouch is being built in rings. v0.1 delivered the Ring 0 foundation; v0.2 delivered
+Ring 2, Spaces and real-time coordination; v0.3 closes the Ring 1 core with encrypted
+files, handle discovery, notifications, verification and biometric quick unlock.
+Direct iroh transport, a true PKARR/DHT backend, MLS group messaging, live voice/video
+stages, media messages, multi-device sync and a native iOS client are planned but not
+included. On-device intelligence (QVAC) is Ring 3: the adapter seam exists, but no
+models ship. See [ARCHITECTURE.md](docs/ARCHITECTURE.md) §10 for the deferred-work
+table.
 
 ## Security
 
-InTouch v0.2 is a working product, not a finished secure messenger. Read the
+InTouch v0.3 is a working product, not a finished secure messenger. Read the
 [threat model](docs/THREAT_MODEL.md) before relying on it for sensitive communication,
 and report vulnerabilities privately per [SECURITY.md](SECURITY.md).
 

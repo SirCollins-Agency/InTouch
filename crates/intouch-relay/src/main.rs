@@ -28,6 +28,14 @@ struct Args {
     )]
     max_envelope_bytes: usize,
 
+    /// Maximum encrypted attachment size in bytes (default 8 MiB).
+    #[arg(
+        long,
+        env = "INTOUCH_RELAY_MAX_BLOB_BYTES",
+        default_value_t = 8 * 1024 * 1024
+    )]
+    max_blob_bytes: usize,
+
     /// Maximum queued envelopes per recipient.
     #[arg(long, env = "INTOUCH_RELAY_MAX_ENVELOPES", default_value_t = 10_000)]
     max_envelopes: i64,
@@ -54,6 +62,7 @@ async fn main() -> anyhow::Result<()> {
     let state = RelayState::open(&RelayConfig {
         database_path: args.db.to_string_lossy().to_string(),
         max_envelope_bytes: args.max_envelope_bytes,
+        max_blob_bytes: args.max_blob_bytes,
         max_envelopes_per_recipient: args.max_envelopes,
         nats_url: args.nats_url,
         public_url: args.public_url,

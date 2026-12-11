@@ -57,7 +57,7 @@ pub struct Avatar {
 }
 
 fn default_accent() -> String {
-    "#C8FF4D".into()
+    "#B4E82F".into()
 }
 
 fn default_scale() -> f32 {

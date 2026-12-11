@@ -8,10 +8,14 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use intouch_core::workflow::{send_message, send_space_message, sync_vault};
+use intouch_core::encoding::{b64_decode, b64_encode};
+use intouch_core::workflow::{
+    fetch_attachment, send_file, send_message, send_space_message, sync_vault,
+};
 use intouch_core::{
-    ChannelKind, Contact, Envelope, IdentityId, Invite, Profile, PublicIdentity, QrMatrix,
-    RelayClient, Space, SpaceInvite, SpaceKind, SpaceRole, StoredMessage, Vault, VaultPaths,
+    ChannelKind, Contact, DirectoryRecord, Envelope, IdentityId, Invite, Profile, PublicIdentity,
+    QrMatrix, RelayClient, Space, SpaceInvite, SpaceKind, SpaceRole, StoredMessage, Vault,
+    VaultPaths,
 };
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
@@ -146,6 +150,24 @@ fn dispatch(request: &str) -> ApiResult {
             *guard = Some(vault);
             Ok(result)
         }
+
+        "unlock_key" => {
+            let home = required_string(&request, "home")?;
+            let encoded = required_string(&request, "key")?;
+            let key = b64_decode(&encoded).map_err(|error| error.to_string())?;
+            let vault = Vault::open_with_key(VaultPaths::new(home), &key)
+                .map_err(|error| error.to_string())?;
+            let result = bootstrap(&vault).map_err(|error| error.to_string())?;
+            let mut guard = lock_vault()?;
+            *guard = Some(vault);
+            Ok(result)
+        }
+
+        // Return the derived vault key for a platform quick-unlock store (for
+        // example an Android Keystore entry gated by biometrics). Only
+        // available while the vault is unlocked; the caller must not persist it
+        // outside a user-authenticated, hardware-backed wrapper.
+        "export_key" => with_vault(|vault| Ok(json!({ "key": b64_encode(vault.key()) }))),
 
         "lock" => {
             let mut guard = lock_vault()?;
@@ -286,6 +308,88 @@ fn dispatch(request: &str) -> ApiResult {
                 .block_on(send_message(vault, &contact, &body, None))
                 .map_err(|error| error.to_string())?;
             Ok(serde_json::to_value(outcome).map_err(|error| error.to_string())?)
+        }
+
+        "send_file" => {
+            let peer_id = required_string(&request, "peer_id")?;
+            let name = required_string(&request, "name")?;
+            let mime = request
+                .get("mime")
+                .and_then(Value::as_str)
+                .unwrap_or("application/octet-stream")
+                .to_string();
+            let path = required_string(&request, "path")?;
+            let peer = IdentityId::parse(peer_id).map_err(|error| error.to_string())?;
+            let contact = with_vault(|vault| vault.contact_by_id(&peer))?
+                .ok_or_else(|| "contact not found".to_string())?;
+            let bytes = std::fs::read(&path)
+                .map_err(|error| format!("could not read the selected file: {error}"))?;
+            let guard = lock_vault()?;
+            let vault = guard
+                .as_ref()
+                .ok_or_else(|| "the vault is locked".to_string())?;
+            let outcome = runtime()
+                .block_on(send_file(vault, &contact, &name, &mime, &bytes, None))
+                .map_err(|error| error.to_string())?;
+            Ok(serde_json::to_value(outcome).map_err(|error| error.to_string())?)
+        }
+
+        "fetch_attachment" => {
+            let body = required_string(&request, "body")?;
+            let target = required_string(&request, "path")?;
+            let bytes = runtime()
+                .block_on(fetch_attachment(&body))
+                .map_err(|error| error.to_string())?;
+            std::fs::write(&target, &bytes)
+                .map_err(|error| format!("could not save the attachment: {error}"))?;
+            Ok(json!({ "path": target, "size": bytes.len() }))
+        }
+
+        "publish_directory" => {
+            let listed = request
+                .get("listed")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let guard = lock_vault()?;
+            let vault = guard
+                .as_ref()
+                .ok_or_else(|| "the vault is locked".to_string())?;
+            let relay_url = vault.relay_url().map_err(|error| error.to_string())?;
+            let mut record = DirectoryRecord::new(vault.identity(), &relay_url, listed)
+                .map_err(|error| error.to_string())?;
+            record
+                .sign(vault.identity())
+                .map_err(|error| error.to_string())?;
+            let client = RelayClient::new(&relay_url).map_err(|error| error.to_string())?;
+            runtime()
+                .block_on(client.publish_directory(&record))
+                .map_err(|error| error.to_string())?;
+            Ok(serde_json::to_value(record).map_err(|error| error.to_string())?)
+        }
+
+        "resolve_directory" => {
+            let handle = required_string(&request, "handle")?;
+            let relay_url = with_vault(|vault| vault.relay_url())?;
+            let client = RelayClient::new(&relay_url).map_err(|error| error.to_string())?;
+            let record = runtime()
+                .block_on(client.resolve_directory(&handle))
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "that handle is not listed on this relay".to_string())?;
+            let contact = record.contact().map_err(|error| error.to_string())?;
+            Ok(json!({ "record": record, "contact": contact }))
+        }
+
+        "add_directory_contact" => {
+            let handle = required_string(&request, "handle")?;
+            let relay_url = with_vault(|vault| vault.relay_url())?;
+            let client = RelayClient::new(&relay_url).map_err(|error| error.to_string())?;
+            let record = runtime()
+                .block_on(client.resolve_directory(&handle))
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "that handle is not listed on this relay".to_string())?;
+            let contact = record.contact().map_err(|error| error.to_string())?;
+            with_vault(|vault| vault.add_contact(&contact))?;
+            Ok(serde_json::to_value(contact).map_err(|error| error.to_string())?)
         }
 
         "sync" => {

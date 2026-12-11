@@ -45,7 +45,7 @@ import agency.oneorigin.intouch.SpaceKind
 import agency.oneorigin.intouch.ui.theme.LocalInTouchColors
 
 private val SPACE_COLORS = listOf(
-    "#C8FF4D", "#9483FF", "#57C7A5", "#EFB45E", "#6FA8FF", "#FF8FA3",
+    "#B4E82F", "#9483FF", "#57C7A5", "#EFB45E", "#6FA8FF", "#FF8FA3",
 )
 
 @OptIn(ExperimentalMaterial3Api::class)

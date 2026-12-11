@@ -2,6 +2,59 @@
 
 All notable changes to InTouch are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic versioning for releases, with blueprint-aligned product milestones (v0.01, v0.02, …).
 
+## [0.3.0] — 2026-12-11
+
+Product milestone: **InTouch v0.3 — Ring 1 & Seamless Entry**.
+
+### Added
+
+- **Seamless entry** — three ultra-concise welcome slides (Seal, Link, Space), a
+  one-time three-step coach-mark tour anchored to live Home landmarks, and a rebuilt
+  gate that resumes the last identity instead of asking who you are.
+- **Quick unlock** — the vault key is wrapped with an AES-GCM key held by the Android
+  Keystore and released only after `BIOMETRIC_STRONG` or device-credential auth.
+  Automatic on return, with passphrase fallback and an explicit device reset. The
+  passphrase is never stored.
+- **Encrypted file transfer (Ring 1)** — files up to 8 MiB are sealed with a random
+  XChaCha20-Poly1305 key, uploaded to the relay as opaque blobs under random
+  identifiers and referenced from the encrypted envelope by key, nonce and BLAKE3
+  digest. The digest is verified before a file is opened or written.
+- **Handle directory (Ring 1)** — opt-in signed `DirectoryRecord`s (handle, identity,
+  public keys, relay, listed flag) published to the relay, pinned first-come,
+  withdrawn with a newer unlisted record and verified client-side. Add Contact now
+  accepts `@handle`.
+- **Basic notifications (Ring 1)** — quiet 45-second polling while the vault is
+  unlocked and a local notification only when the app is in the background. No push
+  provider and no resident foreground service.
+- **Verification and recovery (Ring 1)** — 40-digit safety numbers on every contact,
+  exportable vault key, and a clean reset path from the profile sheet.
+- **Device surface** — profile sheet shows the local identity, relay and device
+  details alongside directory and quick-unlock controls.
+- Relay endpoints `PUT/GET /v1/blobs/{id}` (30-day expiry, 8 MiB default cap) and
+  `PUT/GET /v1/users/{handle}` with first-come binding and monotonic updates.
+- Rust `attachment` and `directory` modules, `send_file`/`fetch_attachment` workflow
+  operations, relay client methods and JNI operations for files, directory and
+  handle contacts.
+
+### Changed
+
+- The lime palette is deeper and now load-bearing: primary `#B4E82F` (Lime 400) with
+  `#9FD31F`, `#7CB013`, `#557A0C` and `#E4F7BE`, applied to the Android theme,
+  launcher, relay page, site and docs.
+- Android version `0.3.0` (versionCode 3).
+- Conversation screen gains an attach action, file picker and encrypted file bubbles
+  with open/download; the manifest adds a `FileProvider` and notification permission.
+
+### Security
+
+- File keys and digests travel only inside the end-to-end encrypted envelope; the
+  relay stores ciphertext it cannot read and cannot forge.
+- Quick unlock keeps the vault key inside Keystore-backed AES-GCM wrapping; removing
+  the biometric or credential invalidates it and falls back to the passphrase.
+- Directory records are signed by the identity key and rejected if the handle or keys
+  do not verify; no plaintext profile is published.
+- Blob identifiers are random and unguessable, and uploads are size-capped.
+
 ## [0.2.0] — 2026-12-11
 
 Product milestone: **InTouch v0.2 — Spaces & Presence**.

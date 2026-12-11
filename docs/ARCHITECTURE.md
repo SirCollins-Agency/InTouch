@@ -1,25 +1,31 @@
-# InTouch v0.01 — Architecture
+# InTouch v0.3 — Architecture
 
-**Status:** Implemented foundation  
+**Status:** Ring 0, Ring 1 core and Ring 2 surface implemented  
 **Blueprint:** [InTouch Blueprint v0.0.1](BLUEPRINT.md)  
-**Release:** 0.1.0 (product milestone v0.01)
+**Release:** 0.3.0 (product milestone v0.3)
 
 ## 1. Scope
 
-v0.01 is the first executable InTouch foundation. It delivers a local-first, cryptographically verifiable communication loop for one-to-one text messaging:
+v0.3 is the current InTouch milestone. It keeps the local-first, cryptographically
+verifiable core and adds the Ring 1 deliverables plus the Ring 2 coordination surface:
 
 1. Create a personal Ed25519/X25519 identity.
-2. Store the identity, contacts and messages in a SQLCipher-encrypted local vault.
-3. Issue signed `intouch://invite/...` capability links.
-4. Verify a contact's invitation and identity binding.
-5. Seal a message with an ephemeral X25519 key and XChaCha20-Poly1305.
-6. Queue the opaque envelope at a store-and-forward relay.
-7. Fetch, verify, decrypt and acknowledge envelopes.
-8. Use the same vault from a CLI or the native Android app (Rust core over JNI).
-9. Export a public, portable JSON view of the vault.
-10. Build and distribute signed release archives, a relay container image, and an Android debug APK.
+2. Store the identity, profile, contacts, messages and Spaces in a SQLCipher vault.
+3. Reopen that vault with a Keystore-wrapped key behind biometric or device-credential
+   auth, falling back to the passphrase.
+4. Issue signed `intouch://` invitations, relay short links and QR matrices.
+5. Seal messages and files with ephemeral X25519 keys and XChaCha20-Poly1305.
+6. Transfer files up to 8 MiB as opaque, digest-verified relay blobs.
+7. Publish and resolve opt-in signed `@handle` directory records.
+8. Queue envelopes at a store-and-forward relay, fetch, verify, decrypt and acknowledge.
+9. Run Spaces with roles, channels, announcements, events and resources.
+10. Use the same vault from a CLI or the native Android app (Rust core over JNI).
 
-v0.01 deliberately does not claim to be the complete InTouch product. Direct iroh peer-to-peer transport, MLS group messaging, PKARR/DHT discovery, voice/video, Android/iOS clients and the QVAC intelligence layer remain Ring 1–3 work. The architectural boundaries are designed so those capabilities can be added without replacing the identity, envelope or storage foundations.
+v0.3 deliberately does not claim to be the complete InTouch product. Direct iroh
+peer-to-peer transport, a true PKARR/DHT backend, MLS group messaging, voice/video,
+multi-device sync, an iOS client and the QVAC intelligence layer remain ahead. The
+architectural boundaries are designed so those capabilities can be added without
+replacing the identity, envelope or storage foundations.
 
 ## 2. System shape
 
@@ -153,7 +159,7 @@ A message is an opaque, signed envelope:
 5. Re-derive the AEAD key and verify/decrypt the ciphertext.
 6. Deduplicate by envelope UUID before storing.
 
-Per-message ephemeral keys provide limited forward secrecy against later compromise of the ephemeral secret, but the recipient's static X25519 key is long-lived. v0.01 does not yet implement a double ratchet, MLS or post-compromise security. Those are Ring 2 requirements.
+Per-message ephemeral keys provide limited forward secrecy against later compromise of the ephemeral secret, but the recipient's static X25519 key is long-lived. v0.3 does not yet implement a double ratchet, MLS or post-compromise security. Those are Ring 2 requirements.
 
 ## 7. Local vault
 
@@ -165,7 +171,13 @@ Per-message ephemeral keys provide limited forward secrecy against later comprom
 - `outbox` — encrypted envelopes pending delivery.
 - `meta` — schema and relay configuration.
 
-The vault is local-first: reading messages, browsing contacts and composing envelopes work without a network. Delivery and synchronization require a reachable relay in v0.01.
+The vault is local-first: reading messages, browsing contacts and composing envelopes work without a network. Delivery and synchronization require a reachable relay.
+
+The Android client never writes the passphrase anywhere. Quick unlock stores only an
+AES-GCM wrapping of the 256-bit vault key; the wrapping key is generated inside the
+Android Keystore and released after `BIOMETRIC_STRONG` or device-credential auth. If
+the biometric enrolment changes, the wrapped key fails to unwrap and the gate falls
+back to the passphrase.
 
 ## 8. Relay
 
@@ -178,8 +190,15 @@ The vault is local-first: reading messages, browsing contacts and composing enve
 | `POST` | `/v1/envelopes` | Accept a signed envelope |
 | `POST` | `/v1/fetch` | Return envelopes for a signed fetch request |
 | `POST` | `/v1/ack` | Delete acknowledged envelope IDs |
+| `PUT` | `/v1/blobs/{id}` | Store one opaque encrypted file blob |
+| `GET` | `/v1/blobs/{id}` | Fetch a blob by its random identifier |
+| `PUT` | `/v1/users/{handle}` | Publish a signed handle record (first-come pin) |
+| `GET` | `/v1/users/{handle}` | Resolve the current signed record |
 
-Posting requires a valid envelope signature. Fetch and acknowledgement requests are signed by the recipient's Ed25519 key, include a timestamp and nonce, and are protected against replay within a ten-minute window. The relay stores only the opaque JSON envelope; message contents are already encrypted.
+Blobs are ciphertext only, expire after 30 days and are capped at 8 MiB by default.
+Handle records are signed `DirectoryRecord`s; the relay pins a new handle first-come,
+requires updates to come from the same identity and to be newer, and never inspects
+the profile. Posting requires a valid envelope signature. Fetch and acknowledgement requests are signed by the recipient's Ed25519 key, include a timestamp and nonce, and are protected against replay within a ten-minute window. The relay stores only the opaque JSON envelope; message contents are already encrypted.
 
 ## 9. Clients
 
@@ -189,7 +208,7 @@ Posting requires a valid envelope signature. Fetch and acknowledgement requests 
 
 ### Android (native)
 
-The v0.01 mobile client lives in `mobile/` and is a native Android app: Kotlin + Jetpack Compose (Material 3), no WebView and no web runtime. The Rust core is compiled as `libintouch_jni.so` and called through a single JNI `execute(json)` boundary; the UI never implements cryptography.
+The v0.3 mobile client lives in `mobile/` and is a native Android app: Kotlin + Jetpack Compose (Material 3), no WebView and no web runtime. The Rust core is compiled as `libintouch_jni.so` and called through a single JNI `execute(json)` boundary; the UI never implements cryptography.
 
 Design direction (real-world craft references, applied natively):
 - **Signal / WhatsApp** — conversation clarity, message-bubble legibility, obvious delivery/queued state, low-friction compose.
@@ -197,25 +216,38 @@ Design direction (real-world craft references, applied natively):
 - **Linear** — typographic discipline, restrained chrome, purposeful color.
 - **Airbnb / Material 3** — warmth, accessibility, motion with meaning, and touch-first ergonomics.
 
-The vault is stored in app-private storage (`files/vault/`) and protected by the same Argon2id + SQLCipher scheme as the CLI.
+The vault is stored in app-private storage (`files/vault/`) and protected by the same
+Argon2id + SQLCipher scheme as the CLI.
+
+First run shows three welcome slides and a one-time coach-mark tour; the tour anchors
+to live Home landmarks. The gate resumes the remembered identity, unlocks
+automatically through quick unlock when available, and otherwise asks for the
+passphrase. Conversations support encrypted file attachments through the system file
+picker; the recipient opens or saves them through a `FileProvider`. While the vault is
+unlocked the app polls quietly every 45 seconds and raises a local notification only
+when new messages arrive while it is in the background.
 
 ## 10. Deferred by design
 
 | Capability | Status | Intended ring |
 |---|---|---|
-| Direct iroh QUIC transport | Not in v0.01 | Ring 1 |
-| PKARR / Mainline DHT discovery | Not in v0.01 | Ring 1 |
-| MLS group messaging | Not in v0.01 | Ring 2 |
-| Voice / video / broadcast | Not in v0.01 | Ring 2 |
-| Spaces, roles, delegation | Not in v0.01 | Ring 2 |
-| Android client (native, Kotlin/Compose) | **v0.01 foundation** | Ring 0/1 |
-| iOS client (native Swift) | Not in v0.01 | Ring 1–2 |
+| Direct iroh QUIC transport | Relay transport only | Ring 1 (deferred) |
+| PKARR / Mainline DHT discovery | Signed relay directory instead (opt-in) | Ring 1 (deferred) |
+| Encrypted file transfer | **v0.3** — 8 MiB sealed blobs | Ring 1 |
+| Device management | Keystore quick unlock, device details, reset | Ring 1 |
+| Basic notifications | **v0.3** — foreground polling + local notification | Ring 1 |
+| Identity verification | **v0.3** — safety numbers; key export | Ring 1 |
+| MLS group messaging | Per-member envelope fan-out | Ring 2 |
+| Voice / video / broadcast | Modelled, not live | Ring 2 |
+| Spaces, roles, delegation | **v0.2** | Ring 2 |
+| Android client (native, Kotlin/Compose) | **v0.3** | Ring 0/1 |
+| iOS client (native Swift) | Not yet | Ring 1–2 |
 | QVAC intelligence | Adapter seam only (`IntelligenceAdapter`); no models ship | Ring 3 |
-| Key rotation and recovery | Not in v0.01 | Ring 1 |
+| Key rotation and recovery | No rotation; passphrase recovery only | Ring 1 (partial) |
 
 ### Intelligence seam
 
-`IntelligenceAdapter` (Kotlin) is the only contract the UI will use for optional AI. v0.01 ships `NoIntelligence`, so messaging never depends on a model. Ring 3 installs a QVAC-backed adapter behind `Intelligence.install(...)`, with on-demand model downloads and per-capability consent. See [ADR 0004](adr/0004-qvac-intelligence-adapter.md).
+`IntelligenceAdapter` (Kotlin) is the only contract the UI will use for optional AI. v0.3 ships `NoIntelligence`, so messaging never depends on a model. Ring 3 installs a QVAC-backed adapter behind `Intelligence.install(...)`, with on-demand model downloads and per-capability consent. See [ADR 0004](adr/0004-qvac-intelligence-adapter.md).
 
 ## 11. Design rules
 

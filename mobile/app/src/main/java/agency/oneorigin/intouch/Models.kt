@@ -2,6 +2,8 @@ package agency.oneorigin.intouch
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.math.BigInteger
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -18,6 +20,17 @@ data class Identity(
 ) {
     val shortId: String get() = id.shorten()
     val initials: String get() = initialsOf(displayName)
+
+    /** Human-checkable digest of the keys pinned for this contact. */
+    val safetyNumber: String
+        get() {
+            val digest = MessageDigest.getInstance("SHA-256")
+            digest.update("intouch.safety.v1".toByteArray())
+            digest.update(signingKey.toByteArray())
+            digest.update(encryptionKey.toByteArray())
+            val bytes = digest.digest().copyOfRange(0, 16)
+            return BigInteger(1, bytes).toString().padStart(40, '0').take(40).chunked(5).joinToString(" ")
+        }
 }
 
 data class Contact(
@@ -32,9 +45,36 @@ data class Contact(
 ) {
     val shortId: String get() = id.shorten()
     val initials: String get() = initialsOf(displayName)
+
+    /** Human-checkable digest of the keys pinned for this contact. */
+    val safetyNumber: String
+        get() {
+            val digest = MessageDigest.getInstance("SHA-256")
+            digest.update("intouch.safety.v1".toByteArray())
+            digest.update(signingKey.toByteArray())
+            digest.update(encryptionKey.toByteArray())
+            val bytes = digest.digest().copyOfRange(0, 16)
+            return BigInteger(1, bytes).toString().padStart(40, '0').take(40).chunked(5).joinToString(" ")
+        }
 }
 
 enum class Direction { In, Out }
+
+data class FileAttachment(
+    val id: String,
+    val name: String,
+    val mime: String,
+    val size: Long,
+    val digest: String,
+    val relay: String,
+) {
+    val readableSize: String
+        get() = when {
+            size >= 1024 * 1024 -> String.format("%.1f MB", size / (1024.0 * 1024.0))
+            size >= 1024 -> String.format("%.0f KB", size / 1024.0)
+            else -> "$size B"
+        }
+}
 
 data class Message(
     val id: String,
@@ -44,9 +84,11 @@ data class Message(
     val body: String,
     val createdAt: Instant,
     val status: String,
+    val file: FileAttachment? = null,
 ) {
     val outgoing: Boolean get() = direction == Direction.Out
     val queued: Boolean get() = outgoing && status == "queued"
+    val text: String get() = file?.name ?: body
 }
 
 data class InviteInfo(
@@ -68,7 +110,7 @@ enum class AvatarMode(val wire: String) {
 
 data class Avatar(
     val mode: AvatarMode = AvatarMode.Gradient,
-    val color: String = "#C8FF4D",
+    val color: String = "#B4E82F",
     val photo: String? = null,
     val scale: Float = 1f,
     val offsetX: Float = 0f,
@@ -313,19 +355,35 @@ fun JSONObject.toContact(): Contact = Contact(
     source = optString("source", "invite"),
 )
 
-fun JSONObject.toMessage(): Message = Message(
-    id = getString("id"),
-    peerId = getString("peer_id"),
-    peerHandle = getString("peer_handle"),
-    direction = if (optString("direction") == "out") Direction.Out else Direction.In,
-    body = getString("body"),
-    createdAt = parseInstant(optString("created_at")),
-    status = optString("status", "sent"),
-)
+fun JSONObject.toMessage(): Message {
+    val raw = optString("body")
+    val file = runCatching {
+        val json = JSONObject(raw)
+        if (json.optString("kind") != "file") return@runCatching null
+        FileAttachment(
+            id = json.getString("id"),
+            name = json.optString("name", "Attachment"),
+            mime = json.optString("mime", "application/octet-stream"),
+            size = json.optLong("size"),
+            digest = json.optString("digest"),
+            relay = json.optString("relay"),
+        )
+    }.getOrNull()
+    return Message(
+        id = getString("id"),
+        peerId = getString("peer_id"),
+        peerHandle = getString("peer_handle"),
+        direction = if (optString("direction") == "out") Direction.Out else Direction.In,
+        body = raw,
+        createdAt = parseInstant(optString("created_at")),
+        status = optString("status", "sent"),
+        file = file,
+    )
+}
 
 fun JSONObject.toAvatar(): Avatar = Avatar(
     mode = AvatarMode.from(optString("mode", "gradient")),
-    color = optString("color", "#C8FF4D"),
+    color = optString("color", "#B4E82F"),
     photo = optString("photo").takeIf { it.isNotBlank() },
     scale = optDouble("scale", 1.0).toFloat(),
     offsetX = optDouble("offset_x", 0.0).toFloat(),
@@ -374,7 +432,7 @@ fun JSONObject.toSpaceSummary(): SpaceSummary = SpaceSummary(
     name = optString("name", "Space"),
     handle = optString("handle"),
     description = optString("description"),
-    color = optString("color", "#C8FF4D"),
+    color = optString("color", "#B4E82F"),
     role = optString("role", "member"),
     memberCount = optInt("member_count"),
     channelCount = optInt("channel_count"),
@@ -447,7 +505,7 @@ fun JSONObject.toSpaceView(): SpaceView = SpaceView(
     name = optString("name", "Space"),
     handle = optString("handle"),
     description = optString("description"),
-    color = optString("color", "#C8FF4D"),
+    color = optString("color", "#B4E82F"),
     ownerId = optString("owner_id"),
     role = optString("role", "member"),
     visibility = optString("visibility", "private"),

@@ -79,6 +79,10 @@ pub struct Vault {
     conn: Connection,
     identity: Identity,
     paths: VaultPaths,
+    /// The derived database key, retained only while the vault is unlocked so a
+    /// trusted platform authenticator can wrap it for quick unlock. It is
+    /// zeroized when the vault is dropped or locked.
+    key: Zeroizing<[u8; 32]>,
 }
 
 impl Vault {
@@ -125,6 +129,7 @@ impl Vault {
                 conn,
                 identity,
                 paths: vault_paths,
+                key,
             })
         })();
 
@@ -151,7 +156,40 @@ impl Vault {
             conn,
             identity,
             paths,
+            key,
         })
+    }
+
+    /// Re-open a vault from an already-derived 256-bit key.
+    ///
+    /// This exists for platform quick-unlock flows: the Android client wraps
+    /// this key with a user-authenticated Keystore entry instead of retaining
+    /// the passphrase. The key must come from [`Vault::key`] and never be
+    /// persisted in plaintext.
+    pub fn open_with_key(paths: VaultPaths, key: &[u8]) -> Result<Self> {
+        if !paths.exists() {
+            return Err(Error::NotFound(format!(
+                "no InTouch vault at {}",
+                paths.dir().display()
+            )));
+        }
+        let key: [u8; 32] = key
+            .try_into()
+            .map_err(|_| Error::Vault("vault key must be exactly 32 bytes".into()))?;
+        let conn = open_connection(&paths.database_file(), &key, false)?;
+        let identity = load_identity(&conn)?;
+        Ok(Self {
+            conn,
+            identity,
+            paths,
+            key: Zeroizing::new(key),
+        })
+    }
+
+    /// The vault key while unlocked. Callers must treat it as secret and must
+    /// not write it anywhere except a hardware-backed wrapped store.
+    pub fn key(&self) -> &[u8; 32] {
+        &self.key
     }
 
     pub fn paths(&self) -> &VaultPaths {
@@ -1008,6 +1046,26 @@ mod tests {
         assert!(matches!(
             Vault::open(paths, "wrong passphrase"),
             Err(Error::WrongPassphrase)
+        ));
+    }
+
+    #[test]
+    fn vault_reopens_with_derived_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        let vault =
+            Vault::create(paths.clone(), "correct horse battery", "alice", "Alice").unwrap();
+        let id = vault.identity().id().clone();
+        let key = *vault.key();
+        drop(vault);
+
+        let reopened = Vault::open_with_key(paths.clone(), &key).unwrap();
+        assert_eq!(reopened.identity().id(), &id);
+        drop(reopened);
+
+        assert!(matches!(
+            Vault::open_with_key(paths, &key[..16]),
+            Err(Error::Vault(_))
         ));
     }
 

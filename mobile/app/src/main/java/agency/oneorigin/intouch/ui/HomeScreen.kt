@@ -45,6 +45,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,6 +70,7 @@ fun HomeScreen(
     onCreateSpace: () -> Unit,
     onJoinSpace: () -> Unit,
     onOpenSpace: (String) -> Unit,
+    anchors: CoachAnchors? = null,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(false) }
@@ -104,6 +107,7 @@ fun HomeScreen(
             item {
                 HomeHeader(
                     state = state,
+                    anchors = anchors,
                     searching = searching,
                     query = query,
                     onQueryChange = { query = it },
@@ -120,6 +124,7 @@ fun HomeScreen(
             item {
                 SpacesSection(
                     spaces = state.spaces,
+                    anchors = anchors,
                     onCreate = onCreateSpace,
                     onJoin = onJoinSpace,
                     onOpen = onOpenSpace,
@@ -129,7 +134,11 @@ fun HomeScreen(
             if (state.contacts.isEmpty()) {
                 item {
                     Spacer(Modifier.height(8.dp))
-                    InviteHero(onInvite = onInvite, onAddContact = onAddContact)
+                    InviteHero(
+                        onInvite = onInvite,
+                        onAddContact = onAddContact,
+                        anchors = anchors,
+                    )
                     Spacer(Modifier.height(16.dp))
                     EmptyState(
                         title = "No one here yet",
@@ -213,7 +222,8 @@ fun HomeScreen(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
-                    .padding(end = 20.dp, bottom = 20.dp),
+                    .padding(end = 20.dp, bottom = 20.dp)
+                    .onGloballyPositioned { anchors?.invite = it.boundsInRoot() },
             )
         }
     }
@@ -222,6 +232,7 @@ fun HomeScreen(
 @Composable
 private fun HomeHeader(
     state: AppState,
+    anchors: CoachAnchors?,
     searching: Boolean,
     query: String,
     onQueryChange: (String) -> Unit,
@@ -241,7 +252,8 @@ private fun HomeHeader(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 10.dp, bottom = 8.dp),
+                .padding(top = 10.dp, bottom = 8.dp)
+                .onGloballyPositioned { anchors?.profile = it.boundsInRoot() },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.clip(CircleShape).clickable(onClick = onProfile)) {
@@ -447,13 +459,18 @@ private fun ContactRow(contact: Contact, last: Message?, onClick: () -> Unit) {
 }
 
 @Composable
-private fun InviteHero(onInvite: () -> Unit, onAddContact: () -> Unit) {
+private fun InviteHero(
+    onInvite: () -> Unit,
+    onAddContact: () -> Unit,
+    anchors: CoachAnchors?,
+) {
     Surface(
         shape = RoundedCornerShape(26.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp)
+            .onGloballyPositioned { anchors?.invite = it.boundsInRoot() },
     ) {
         Box(
             Modifier.background(
@@ -579,6 +596,7 @@ private fun RelayCard(
 @Composable
 private fun SpacesSection(
     spaces: List<agency.oneorigin.intouch.SpaceSummary>,
+    anchors: CoachAnchors?,
     onCreate: () -> Unit,
     onJoin: () -> Unit,
     onOpen: (String) -> Unit,
@@ -586,7 +604,8 @@ private fun SpacesSection(
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(top = 6.dp, bottom = 4.dp),
+            .padding(top = 6.dp, bottom = 4.dp)
+            .onGloballyPositioned { anchors?.spaces = it.boundsInRoot() },
     ) {
         Row(
             modifier = Modifier

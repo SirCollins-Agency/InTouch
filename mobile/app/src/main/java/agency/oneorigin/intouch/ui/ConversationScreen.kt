@@ -1,10 +1,14 @@
 package agency.oneorigin.intouch.ui
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -110,10 +114,15 @@ fun ConversationScreen(
     syncing: Boolean,
     onBack: () -> Unit,
     onSend: (String, () -> Unit) -> Unit,
+    onSendFile: (Uri) -> Unit,
+    onOpenFile: (Message) -> Unit,
     onInfo: () -> Unit,
 ) {
     val colors = LocalInTouchColors.current
     var draft by rememberSaveable(contact.id) { mutableStateOf("") }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onSendFile(uri)
+    }
     val listState = rememberLazyListState()
     val entries = remember(messages) { threadEntries(messages) }
     val maxBubble = (LocalConfiguration.current.screenWidthDp * 0.78f).dp
@@ -157,7 +166,7 @@ fun ConversationScreen(
             }) { entry ->
                 when (entry) {
                     is ThreadEntry.Day -> DaySeparator(entry.label)
-                    is ThreadEntry.Msg -> MessageRow(entry.message, maxBubble)
+                    is ThreadEntry.Msg -> MessageRow(entry.message, maxBubble, onOpenFile)
                 }
             }
         }
@@ -171,6 +180,7 @@ fun ConversationScreen(
                     onSend(body) { draft = "" }
                 }
             },
+            onAttach = { filePicker.launch(arrayOf("*/*")) },
             modifier = Modifier.navigationBarsPadding(),
         )
     }
@@ -305,7 +315,11 @@ private fun DaySeparator(label: String) {
 }
 
 @Composable
-private fun MessageRow(message: Message, maxWidth: androidx.compose.ui.unit.Dp) {
+private fun MessageRow(
+    message: Message,
+    maxWidth: androidx.compose.ui.unit.Dp,
+    onOpenFile: (Message) -> Unit,
+) {
     val colors = LocalInTouchColors.current
     val outgoing = message.outgoing
     val scheme = MaterialTheme.colorScheme
@@ -330,15 +344,59 @@ private fun MessageRow(message: Message, maxWidth: androidx.compose.ui.unit.Dp) 
                     Modifier
                 } else {
                     Modifier.border(1.dp, colors.hairline, RoundedCornerShape(22.dp, 22.dp, 22.dp, 7.dp))
+                }.let { base ->
+                    if (message.file != null) base.clickable { onOpenFile(message) } else base
                 },
             ) {
                 Column(
                     Modifier.padding(start = 15.dp, end = 12.dp, top = 10.dp, bottom = 7.dp),
                 ) {
-                    Text(
-                        text = message.body,
-                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp),
-                    )
+                    val file = message.file
+                    if (file != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Surface(
+                                color = if (outgoing) {
+                                    colors.onBubbleOut.copy(alpha = 0.14f)
+                                } else {
+                                    colors.bubbleOut.copy(alpha = 0.16f)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = InTouchIcons.Attach,
+                                    contentDescription = null,
+                                    modifier = Modifier.padding(8.dp).size(20.dp),
+                                    tint = if (outgoing) colors.onBubbleOut else colors.bubbleOut,
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.widthIn(max = maxWidth - 86.dp)) {
+                                Text(
+                                    text = file.name,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        lineHeight = 18.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${file.readableSize} · encrypted",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (outgoing) {
+                                        colors.onBubbleOut.copy(alpha = 0.66f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = message.body,
+                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp),
+                        )
+                    }
                     Spacer(Modifier.height(3.dp))
                     Row(
                         modifier = Modifier.align(Alignment.End),
@@ -387,6 +445,7 @@ private fun Composer(
     value: String,
     onValueChange: (String) -> Unit,
     onSend: () -> Unit,
+    onAttach: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val canSend = value.isNotBlank()
@@ -401,6 +460,17 @@ private fun Composer(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
+            IconButton(
+                onClick = onAttach,
+                modifier = Modifier.padding(bottom = 2.dp),
+            ) {
+                Icon(
+                    imageVector = InTouchIcons.Attach,
+                    contentDescription = "Attach a file",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(4.dp))
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 shape = RoundedCornerShape(24.dp),

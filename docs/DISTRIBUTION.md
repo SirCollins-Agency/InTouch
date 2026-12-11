@@ -1,6 +1,6 @@
-# InTouch v0.2 — Distribution
+# InTouch v0.3 — Distribution
 
-This document describes how InTouch v0.2 is built, packaged, verified and installed.
+This document describes how InTouch v0.3 is built, packaged, verified and installed.
 
 ## Artifacts
 
@@ -8,9 +8,9 @@ This document describes how InTouch v0.2 is built, packaged, verified and instal
 |---|---|---|
 | `intouch-<target>.tar.gz` | GitHub Release | `intouch`, `intouch-relay`, `.sha256` |
 | `intouch-x86_64-pc-windows-msvc.zip` | GitHub Release | `intouch.exe`, `intouch-relay.exe`, `.sha256` |
-| `InTouch-v0.2.0-android.apk` | GitHub Release | Native Android app, dual-ABI (arm64-v8a + armeabi-v7a), Android 8.0+, signed with the InTouch distribution key. Built by the release CI. |
-| `InTouch-v0.2.0-android-arm64.apk` | GitHub Release | Smaller arm64-v8a-only build of the same app, signed with the same key; built locally for the immediate release. |
-| `ghcr.io/sircollins-agency/intouch-relay` | GHCR | Relay container (tag `v0.2.0`, `latest`) |
+| `InTouch-v0.3.0-android.apk` | GitHub Release | Native Android app, dual-ABI (arm64-v8a + armeabi-v7a), Android 8.0+, signed with the InTouch distribution key. Built by the release CI. |
+| `InTouch-v0.3.0-android-arm64.apk` | GitHub Release | Smaller arm64-v8a-only build of the same app, signed with the same key; built locally for the immediate release. |
+| `ghcr.io/sircollins-agency/intouch-relay` | GHCR | Relay container (tag `v0.3.0`, `latest`) |
 | `site/index.html` | GitHub Pages | Download page with install and verification steps |
 | Source archive | GitHub | Auto-generated per tag |
 
@@ -29,7 +29,7 @@ The Linux release is built on the oldest current GitHub-hosted Ubuntu image. The
 |---|---|
 | Minimum Android | 8.0 (API 26) |
 | Target Android | 16 (API 36) |
-| CPU | 64-bit (arm64-v8a) and 32-bit (armeabi-v7a) ARM. The universal v0.2.0 APK packs both ABIs (CI-built); a smaller arm64-only APK is also attached. |
+| CPU | 64-bit (arm64-v8a) and 32-bit (armeabi-v7a) ARM. The universal v0.3.0 APK packs both ABIs (CI-built); a smaller arm64-only APK is also attached. |
 | Memory | Runs on 4 GB devices: no `largeHeap`, no background service, and the vault snapshot is capped at 500 conversations/messages with 200-message threads |
 | Storage | ~12–20 MB installed plus the vault, which grows with message history |
 | Google Play | Not required — sideload the signed APK |
@@ -53,14 +53,14 @@ on the free plan and private Pages requires a paid tier.
 
 ## Release process
 
-1. Update `CHANGELOG.md` and `docs/releases/v0.2.0.md`.
+1. Update `CHANGELOG.md` and `docs/releases/v0.3.0.md`.
 2. Confirm `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace --all-targets` pass.
 3. Commit, then tag:
    ```sh
-   git tag -a v0.2.0 -m "InTouch v0.2"
+   git tag -a v0.3.0 -m "InTouch v0.3"
    git push origin main --tags
    ```
-4. `.github/workflows/release.yml` builds the matrix, uploads artifacts and publishes the GitHub Release using `docs/releases/v0.2.0.md` as the body.
+4. `.github/workflows/release.yml` builds the matrix, uploads artifacts and publishes the GitHub Release using `docs/releases/v0.3.0.md` as the body.
 5. `.github/workflows/container.yml` publishes the relay image to GHCR.
 6. Verify the release assets and `sha256` files, then install from a clean machine.
 
@@ -82,7 +82,7 @@ Environment variables:
 | Variable | Default | Purpose |
 |---|---|---|
 | `INTOUCH_REPO` | `SirCollins-Agency/InTouch` | Owner/repo to install from |
-| `INTOUCH_VERSION` | `latest` | Tag such as `v0.2.0` |
+| `INTOUCH_VERSION` | `latest` | Tag such as `v0.3.0` |
 | `INTOUCH_INSTALL_DIR` | `$HOME/.local/bin` | Install destination |
 | `GITHUB_TOKEN` | unset | Authentication for private releases |
 
@@ -94,7 +94,7 @@ The installer picks the archive for the current platform, verifies the SHA-256 c
 docker run --rm -p 8788:8788 \
   -v intouch-relay-data:/data \
   --name intouch-relay \
-  ghcr.io/sircollins-agency/intouch-relay:v0.2.0
+  ghcr.io/sircollins-agency/intouch-relay:v0.3.0
 ```
 
 Or with Compose:
@@ -116,7 +116,7 @@ Relay configuration:
 
 Put the relay behind a TLS-terminating reverse proxy before exposing it to the internet, and back up the `/data` volume. The relay stores only opaque envelopes, but losing the database drops undelivered messages.
 
-Short links (`POST /v1/shorten`, `GET /v1/s/{code}`) are stored in the same database and expire. The landing page at `/s/{code}` only redirects to `intouch://s/{code}`; it never renders message content. When `INTOUCH_RELAY_NATS_URL` is set, accepted envelopes also publish an identifier-and-timestamp event to NATS. Publication is best-effort and never blocks delivery.
+Short links (`POST /v1/shorten`, `GET /v1/s/{code}`) are stored in the same database and expire. Encrypted file blobs (`PUT/GET /v1/blobs/{id}`) expire after 30 days and are capped at 8 MiB by default. Opt-in signed handle records (`PUT/GET /v1/users/{handle}`) are pinned first-come and replaced only by newer records from the same identity. The landing page at `/s/{code}` only redirects to `intouch://s/{code}`; it never renders message content. When `INTOUCH_RELAY_NATS_URL` is set, accepted envelopes also publish an identifier-and-timestamp event to NATS. Publication is best-effort and never blocks delivery.
 
 ## Build from source
 
@@ -138,6 +138,25 @@ cd mobile && ./gradlew :app:assembleRelease
 ```
 
 SQLCipher is compiled from source through `rusqlite` feature `bundled-sqlcipher-vendored-openssl`; the first build is slow (roughly 10–15 minutes on a modest machine) and later builds are cached by Cargo.
+
+On an ARM64 Linux host the NDK's prebuilt `clang` is an x86-64 binary and cannot run
+directly. Point Cargo at the system clang with an explicit Android target instead; the
+NDK clang runtime supplies `libunwind`:
+
+```sh
+NDK=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64
+export CC_aarch64_linux_android=/usr/bin/clang
+export CXX_aarch64_linux_android=/usr/bin/clang++
+export CFLAGS_aarch64_linux_android="--target=aarch64-linux-android21 --sysroot=$NDK/sysroot"
+export AR_aarch64_linux_android=/usr/bin/llvm-ar
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=/usr/bin/clang
+export RUSTFLAGS="-C link-arg=-fuse-ld=lld -L native=$NDK/sysroot/usr/lib/aarch64-linux-android/21 -L native=$NDK/lib/clang/18/lib/linux/aarch64"
+cargo build --profile mobile --target aarch64-linux-android -p intouch-jni
+cp target/aarch64-linux-android/mobile/libintouch_jni.so mobile/app/src/main/jniLibs/arm64-v8a/
+```
+
+Then build the APK with `-PintouchArm64Only`. CI uses `cargo ndk` on x86-64 runners and
+produces the dual-ABI artifact.
 
 #### Signing
 
@@ -174,7 +193,7 @@ stable for the lifetime of the app, so it is safe to publish.
 bundle install
 bundle exec fastlane android test          # JVM unit tests
 bundle exec fastlane android build variant:release
-GITHUB_TOKEN=... bundle exec fastlane android release tag:v0.2.0
+GITHUB_TOKEN=... bundle exec fastlane android release tag:v0.3.0
 ```
 
 `build` compiles the APK, stages it in `dist/` with a `.sha256` file. `release` runs
@@ -194,10 +213,10 @@ curl -fsS https://api.github.com/repos/SirCollins-Agency/InTouch/releases/latest
 sha256sum -c intouch-x86_64-unknown-linux-gnu.tar.gz.sha256
 ```
 
-Container provenance can be checked with `docker buildx imagetools inspect ghcr.io/sircollins-agency/intouch-relay:v0.2.0`.
+Container provenance can be checked with `docker buildx imagetools inspect ghcr.io/sircollins-agency/intouch-relay:v0.3.0`.
 
 ## Rollback
 
 - Binaries are self-contained; keep the previous archive and reinstall it.
-- The relay schema is created with `CREATE TABLE IF NOT EXISTS` and has no destructive migrations in v0.1 or v0.2, so an older relay binary can open a newer database unless a future migration says otherwise.
-- Vaults are forward-compatible across v0.1 and v0.2; back up `vault.json` and `intouch.db` together before upgrading.
+- The relay schema is created with `CREATE TABLE IF NOT EXISTS` and has no destructive migrations in v0.1, v0.2 or v0.3, so an older relay binary can open a newer database unless a future migration says otherwise.
+- Vaults are forward-compatible across v0.1, v0.2 and v0.3; back up `vault.json` and `intouch.db` together before upgrading.

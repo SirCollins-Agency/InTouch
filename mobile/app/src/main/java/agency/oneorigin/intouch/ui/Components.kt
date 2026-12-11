@@ -205,7 +205,7 @@ fun Avatar(
 /** Parse `#RRGGBB` into a Compose colour, falling back to lime. */
 fun hexColor(value: String): Color = runCatching {
     Color(android.graphics.Color.parseColor(value))
-}.getOrDefault(Color(0xFFC8FF4D))
+}.getOrDefault(Color(0xFFB4E82F))
 
 /** A rounded-square badge for a Space, using its own colour. */
 @Composable

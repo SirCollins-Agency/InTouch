@@ -271,7 +271,7 @@ pub struct Space {
 }
 
 fn default_color() -> String {
-    "#C8FF4D".into()
+    "#B4E82F".into()
 }
 
 /// A safe projection for clients: everything except the group secret.
@@ -413,7 +413,7 @@ impl Space {
             name,
             handle,
             description: description.to_string(),
-            color: validate_color(color.unwrap_or("#C8FF4D"))?,
+            color: validate_color(color.unwrap_or("#B4E82F"))?,
             owner_id: owner.id().clone(),
             visibility: SpaceVisibility::Private,
             join_policy: JoinPolicy::Invite,

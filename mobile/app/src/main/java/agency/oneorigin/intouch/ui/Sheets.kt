@@ -2,6 +2,7 @@ package agency.oneorigin.intouch.ui
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -91,7 +92,7 @@ import java.util.UUID
 private val expiryFormatter = DateTimeFormatter.ofPattern("d MMM, HH:mm")
 
 private val PROFILE_COLORS = listOf(
-    "#C8FF4D", "#E6FFAE", "#8FCC1E", "#1F7A5E",
+    "#B4E82F", "#DEF6A6", "#7CB013", "#1F7A5E",
     "#9483FF", "#5E47D8", "#3D74C9", "#EFB45E",
     "#C25A4A", "#9B4B8F", "#E8EEF6", "#3A4132",
 )
@@ -414,14 +415,16 @@ fun AddContactSheet(
     var link by rememberSaveable(initialLink) { mutableStateOf(initialLink.orEmpty()) }
     val clipboard = LocalClipboardManager.current
     val trimmed = link.trim()
+    val looksLikeHandle = Regex("^@?[A-Za-z0-9._-]{2,32}$").matches(trimmed)
     val looksValid = trimmed.startsWith("intouch://") ||
         trimmed.startsWith("https://") ||
-        trimmed.startsWith("http://")
+        trimmed.startsWith("http://") ||
+        looksLikeHandle
 
     SheetShell(onDismiss = onDismiss) {
         SheetTitle(
             title = "Add a contact",
-            subtitle = "Paste the invitation or short link they sent you. InTouch checks the signature before adding anyone.",
+            subtitle = "Paste an invitation, short link or @handle. InTouch verifies the signature before adding anyone.",
             icon = {
                 Surface(
                     color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f),
@@ -442,8 +445,8 @@ fun AddContactSheet(
         OutlinedTextField(
             value = link,
             onValueChange = { link = it },
-            label = { Text("Invitation or short link") },
-            placeholder = { Text("https://…/s/Ab3kP9xQ") },
+            label = { Text("Invitation, link or @handle") },
+            placeholder = { Text("https://…/s/Ab3kP9xQ  ·  @ada") },
             minLines = 3,
             maxLines = 5,
             shape = RoundedCornerShape(18.dp),
@@ -463,8 +466,9 @@ fun AddContactSheet(
         ) {
             Text(
                 text = when {
-                    link.isBlank() -> "Short links and intouch:// invitations both work."
-                    !looksValid -> "This does not look like an InTouch link."
+                    link.isBlank() -> "Short links, intouch:// invitations and @handles all work."
+                    !looksValid -> "This does not look like an InTouch link or handle."
+                    looksLikeHandle -> "Handle lookup — the relay record must verify."
                     else -> "Signed invitation detected."
                 },
                 style = MaterialTheme.typography.labelSmall,
@@ -488,7 +492,7 @@ fun AddContactSheet(
 
         Spacer(Modifier.height(14.dp))
         PrimaryAction(
-            text = "Verify and add",
+            text = if (looksLikeHandle) "Look up and add" else "Verify and add",
             loading = busy,
             enabled = looksValid,
             onClick = { onAdd(trimmed) },
@@ -600,12 +604,17 @@ fun ProfileSheet(
     outboxCount: Int,
     messageCount: Int,
     contactCount: Int,
+    quickUnlockEnabled: Boolean,
+    quickUnlockSupported: Boolean,
+    discoverable: Boolean,
     busy: Boolean,
     error: String?,
     onSave: (Profile, () -> Unit) -> Unit,
     onPresence: (String) -> Unit,
     onShare: () -> Unit,
     onRelay: () -> Unit,
+    onQuickUnlock: () -> Unit,
+    onDirectory: (Boolean) -> Unit,
     onLock: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -849,6 +858,76 @@ fun ProfileSheet(
                         "$contactCount contacts · $messageCount messages" +
                             if (outboxCount > 0) " · $outboxCount queued" else "",
                     )
+                    DividerLine()
+                    InfoRow(
+                        "Device",
+                        "${Build.MANUFACTURER} ${Build.MODEL} · v${BuildConfig.VERSION_NAME.removeSuffix("-debug")}",
+                    )
+                    DividerLine()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !busy, onClick = { onDirectory(!discoverable) })
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Directory", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = if (discoverable) {
+                                    "Listed as ${identity.handle} on your relay"
+                                } else {
+                                    "Off — only people with your link can add you"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(
+                            if (discoverable) "On" else "Off",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (discoverable) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                    DividerLine()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = quickUnlockSupported, onClick = onQuickUnlock)
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Quick unlock", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = when {
+                                    quickUnlockEnabled -> "Fingerprint or face is on"
+                                    quickUnlockSupported -> "Unlock in one touch"
+                                    else -> "Not available on this device"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (quickUnlockEnabled) {
+                            Text(
+                                "On",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        } else if (quickUnlockSupported) {
+                            Icon(
+                                InTouchIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1195,6 +1274,8 @@ fun ContactSheet(
                 InfoRow("Signing key", contact.signingKey.chunked(4).joinToString(" "), monospace = true)
                 DividerLine()
                 InfoRow("Encryption key", contact.encryptionKey.chunked(4).joinToString(" "), monospace = true)
+                DividerLine()
+                InfoRow("Safety number", contact.safetyNumber, monospace = true)
                 DividerLine()
                 InfoRow("Relay", handleHost(contact.relayUrl))
                 DividerLine()
