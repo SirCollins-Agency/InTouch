@@ -11,7 +11,7 @@ help:
 	@echo "  make check      Run fmt-check, lint and test"
 	@echo "  make run        Show CLI help"
 	@echo "  make relay      Start a local relay"
-	@echo "  make android    Build the Android debug APK (requires Android SDK/NDK)"
+	@echo "  make android    Build the Android APK (requires Android SDK/NDK)"
 	@echo "  make relay      Start a local relay"
 	@echo "  make clean      Remove build output"
 
@@ -43,10 +43,10 @@ relay:
 	cargo run -p intouch-relay -- --addr 127.0.0.1:8788
 
 android:
-	cd mobile && ANDROID_HOME=$${ANDROID_HOME:-/opt/android-sdk} ./gradlew :app:assembleDebug
+	cd mobile && ANDROID_HOME=$${ANDROID_HOME:-/opt/android-sdk} ./gradlew :app:assembleRelease
 
 android-apk: android
-	@ls -lh mobile/app/build/outputs/apk/debug/*.apk
+	@ls -lh mobile/app/build/outputs/apk/release/*.apk
 
 install:
 	./install.sh
