@@ -183,6 +183,10 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [build, android]
+    # A missing desktop target (for example macOS minutes exhausted on a free
+    # plan) must not strand a validated Android build. Publish whenever the
+    # Android APK is available and attach whatever platform archives built.
+    if: ${{ always() && needs.android.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
