@@ -6,6 +6,8 @@
 # fastlane drives build, verification and publication instead of store metadata.
 # The lane names are stable so CI and humans run exactly the same steps.
 
+opt_out_usage
+
 default_platform(:android)
 
 PROJECT_DIR = "mobile"
