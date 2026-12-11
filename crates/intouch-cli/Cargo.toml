@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Command-line and local web client for InTouch."
+description = "Command-line client for InTouch."
 
 [[bin]]
 name = "intouch"
@@ -14,15 +14,9 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
-axum.workspace = true
-chrono.workspace = true
 clap.workspace = true
 intouch-core = { path = "../intouch-core" }
 rpassword.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 tokio.workspace = true
-tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-uuid.workspace = true

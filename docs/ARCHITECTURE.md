@@ -15,9 +15,9 @@ v0.01 is the first executable InTouch foundation. It delivers a local-first, cry
 5. Seal a message with an ephemeral X25519 key and XChaCha20-Poly1305.
 6. Queue the opaque envelope at a store-and-forward relay.
 7. Fetch, verify, decrypt and acknowledge envelopes.
-8. Use the same vault from a CLI or an embedded local web client.
+8. Use the same vault from a CLI or the native Android app (Rust core over JNI).
 9. Export a public, portable JSON view of the vault.
-10. Build and distribute signed release archives and a relay container image.
+10. Build and distribute signed release archives, a relay container image, and an Android debug APK.
 
 v0.01 deliberately does not claim to be the complete InTouch product. Direct iroh peer-to-peer transport, MLS group messaging, PKARR/DHT discovery, voice/video, Android/iOS clients and the QVAC intelligence layer remain Ring 1–3 work. The architectural boundaries are designed so those capabilities can be added without replacing the identity, envelope or storage foundations.
 
@@ -25,10 +25,10 @@ v0.01 deliberately does not claim to be the complete InTouch product. Direct iro
 
 ```text
 ┌──────────────────────────────┐        ┌──────────────────────────────┐
-│  intouch CLI / local web UI  │        │  Another InTouch client      │
-│  (Kotlin/Swift later)        │        │  (CLI today)                 │
-└──────────────┬───────────────┘        └──────────────┬───────────────┘
-               │                                       │
+│  Native Android app          │        │  Another InTouch client      │
+│  (Kotlin + Compose)          │        │  (CLI / Android)             │
+│  └─ JNI → intouch-core       │        └──────────────┬───────────────┘
+└──────────────┬───────────────┘                       │
                │ signed + encrypted envelopes          │
                ▼                                       ▼
         ┌─────────────────────────────────────────────────────┐
@@ -37,7 +37,7 @@ v0.01 deliberately does not claim to be the complete InTouch product. Direct iro
         └─────────────────────────────────────────────────────┘
 
 Local vault: vault.json (salt) + intouch.db (SQLCipher)
-Shared core: intouch-core (Rust)
+Shared core: intouch-core (Rust) — used by CLI, relay tooling, and mobile JNI
 ```
 
 The relay is a delivery convenience, not a trust authority. It cannot decrypt message bodies or forge sender signatures. It can observe routing metadata (sender identifier, recipient identifier, timestamps and envelope size) and can drop or delay envelopes. Those limitations are documented in the [threat model](THREAT_MODEL.md).
@@ -47,10 +47,11 @@ The relay is a delivery convenience, not a trust authority. It cannot decrypt me
 | Crate | Responsibility |
 |---|---|
 | `intouch-core` | Identity, key handling, invitations, envelopes, SQLCipher vault, relay client |
-| `intouch-cli` | `intouch` command, local web server and embedded UI |
+| `intouch-cli` | `intouch` command-line client |
+| `intouch-jni` | JNI bridge exposing the core to the Android app |
 | `intouch-relay` | Store-and-forward HTTP relay with signed fetch/ack requests |
 
-The shared core is intentionally free of UI and platform assumptions. A future Kotlin Multiplatform or Swift client can call the same Rust core through FFI or a local service boundary.
+The shared core is intentionally free of UI and platform assumptions. The Android app calls it through `intouch-jni` (a single JSON `execute` entry point) so the same crypto/storage rules apply on every client. A future iOS client can use the same core through UniFFI/FFI.
 
 ## 4. Identity
 
@@ -184,13 +185,19 @@ Posting requires a valid envelope signature. Fetch and acknowledgement requests 
 
 ### CLI
 
-`intouch` provides `init`, `whoami`, `invite`, `contact add|list`, `send`, `sync`, `messages`, `relay set|show`, `web`, `export` and `doctor`.
+`intouch` provides `init`, `whoami`, `invite`, `contact add|list`, `send`, `sync`, `messages`, `relay set|show`, `export` and `doctor`.
 
-### Web
+### Android (native)
 
-`intouch web` starts a local-only HTTP server on `127.0.0.1:8787` by default and serves a dependency-free HTML/CSS/JavaScript client. The browser talks only to the local process. The process holds the vault and performs all cryptography; no keys or plaintext are sent to a third-party web origin.
+The v0.01 mobile client lives in `mobile/` and is a native Android app: Kotlin + Jetpack Compose (Material 3), no WebView and no web runtime. The Rust core is compiled as `libintouch_jni.so` and called through a single JNI `execute(json)` boundary; the UI never implements cryptography.
 
-The UI follows the design foundations in the blueprint: clear hierarchy, accessible focus states, responsive layout, reduced-motion support, light/dark color schemes and explicit delivery status.
+Design direction (real-world craft references, applied natively):
+- **Signal / WhatsApp** — conversation clarity, message-bubble legibility, obvious delivery/queued state, low-friction compose.
+- **iMessage** — calm hierarchy, confident spacing, and a polished default feel.
+- **Linear** — typographic discipline, restrained chrome, purposeful color.
+- **Airbnb / Material 3** — warmth, accessibility, motion with meaning, and touch-first ergonomics.
+
+The vault is stored in app-private storage (`files/vault/`) and protected by the same Argon2id + SQLCipher scheme as the CLI.
 
 ## 10. Deferred by design
 
@@ -201,9 +208,14 @@ The UI follows the design foundations in the blueprint: clear hierarchy, accessi
 | MLS group messaging | Not in v0.01 | Ring 2 |
 | Voice / video / broadcast | Not in v0.01 | Ring 2 |
 | Spaces, roles, delegation | Not in v0.01 | Ring 2 |
-| Android / iOS clients | Not in v0.01 | Ring 1–2 |
-| QVAC intelligence | Not in v0.01 | Ring 3 |
+| Android client (native, Kotlin/Compose) | **v0.01 foundation** | Ring 0/1 |
+| iOS client (native Swift) | Not in v0.01 | Ring 1–2 |
+| QVAC intelligence | Adapter seam only (`IntelligenceAdapter`); no models ship | Ring 3 |
 | Key rotation and recovery | Not in v0.01 | Ring 1 |
+
+### Intelligence seam
+
+`IntelligenceAdapter` (Kotlin) is the only contract the UI will use for optional AI. v0.01 ships `NoIntelligence`, so messaging never depends on a model. Ring 3 installs a QVAC-backed adapter behind `Intelligence.install(...)`, with on-demand model downloads and per-capability consent. See [ADR 0004](adr/0004-qvac-intelligence-adapter.md).
 
 ## 11. Design rules
 

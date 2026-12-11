@@ -1,0 +1,100 @@
+# frozen_string_literal: true
+
+# InTouch release automation.
+#
+# v0.01 is distributed as a signed APK through GitHub Releases, not a store, so
+# fastlane drives build, verification and publication instead of store metadata.
+# The lane names are stable so CI and humans run exactly the same steps.
+
+default_platform(:android)
+
+PROJECT_DIR = "mobile"
+VERSION = File.read(File.expand_path("../mobile/app/build.gradle.kts", __dir__))
+              .scan(/versionName\s*=\s*"([^"]+)"/).flatten.first || "0.1.0"
+DIST_DIR = File.expand_path("../dist", __dir__)
+
+def android_gradle_properties
+  properties = {}
+  # This repository is occasionally built on aarch64 hosts where the SDK's
+  # aapt2 cannot execute; CI and normal workstations leave this unset.
+  override = ENV["AAPT2_OVERRIDE"]
+  properties["android.aapt2FromMavenOverride"] = override if override && !override.empty?
+  properties
+end
+
+def artifact_for(variant)
+  pattern = File.expand_path("../#{PROJECT_DIR}/app/build/outputs/apk/#{variant}/*.apk", __dir__)
+  apk = Dir[pattern].max_by { |file| File.mtime(file) }
+  UI.user_error!("No #{variant} APK was produced. Did the Gradle task fail?") unless apk
+  apk
+end
+
+def stage(apk, version, variant)
+  require "digest"
+  require "fileutils"
+  FileUtils.mkdir_p(DIST_DIR)
+  staged = File.join(DIST_DIR, "InTouch-v#{version}-android-arm64#{variant == "debug" ? "-debug" : ""}.apk")
+  FileUtils.cp(apk, staged)
+  digest = Digest::SHA256.file(staged).hexdigest
+  File.write("#{staged}.sha256", "#{digest}  #{File.basename(staged)}\n")
+  UI.success("Staged #{staged} (#{digest})")
+  [staged, "#{staged}.sha256"]
+end
+
+platform :android do
+  desc "Run the JVM unit tests"
+  lane :test do
+    gradle(task: "testDebugUnitTest", project_dir: PROJECT_DIR, properties: android_gradle_properties)
+  end
+
+  desc "Run Android lint"
+  lane :lint do
+    gradle(task: "lintDebug", project_dir: PROJECT_DIR, properties: android_gradle_properties)
+  end
+
+  desc "Build a distributable APK and write its SHA-256 checksum"
+  desc "  fastlane android build variant:release"
+  lane :build do |options|
+    variant = (options[:variant] || "release").to_s
+    UI.user_error!("variant must be debug or release") unless %w[debug release].include?(variant)
+    gradle(
+      task: variant == "debug" ? "assembleDebug" : "assembleRelease",
+      project_dir: PROJECT_DIR,
+      properties: android_gradle_properties
+    )
+    stage(artifact_for(variant), VERSION, variant)
+  end
+
+  desc "Build, then publish the APK and checksum as a GitHub Release"
+  desc "  GITHUB_TOKEN=... fastlane android release tag:v0.1.0"
+  lane :release do |options|
+    tag = options[:tag] || "v#{VERSION}"
+    notes_path = File.expand_path("../docs/releases/#{tag}.md", __dir__)
+    notes = File.exist?(notes_path) ? File.read(notes_path) : "InTouch #{tag}"
+
+    build(variant: "release")
+
+    set_github_release(
+      repository_name: ENV.fetch("GITHUB_REPOSITORY", "SirCollins-Agency/InTouch"),
+      api_token: ENV.fetch("GITHUB_TOKEN"),
+      name: "InTouch #{tag}",
+      tag_name: tag,
+      description: notes,
+      commitish: ENV.fetch("GITHUB_REF_NAME", "main"),
+      upload_assets: Dir[File.join(DIST_DIR, "*")].sort
+    )
+  end
+
+  desc "Re-upload the locally staged artifacts to an existing GitHub Release"
+  lane :republish do |options|
+    tag = options[:tag] || "v#{VERSION}"
+    set_github_release(
+      repository_name: ENV.fetch("GITHUB_REPOSITORY", "SirCollins-Agency/InTouch"),
+      api_token: ENV.fetch("GITHUB_TOKEN"),
+      name: "InTouch #{tag}",
+      tag_name: tag,
+      description: File.read(File.expand_path("../docs/releases/#{tag}.md", __dir__)),
+      upload_assets: Dir[File.join(DIST_DIR, "*")].sort
+    )
+  end
+end

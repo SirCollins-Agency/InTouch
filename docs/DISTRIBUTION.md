@@ -8,7 +8,9 @@ This document describes how InTouch v0.01 is built, packaged, verified and insta
 |---|---|---|
 | `intouch-<target>.tar.gz` | GitHub Release | `intouch`, `intouch-relay`, `.sha256` |
 | `intouch-x86_64-pc-windows-msvc.zip` | GitHub Release | `intouch.exe`, `intouch-relay.exe`, `.sha256` |
+| `InTouch-v0.1.0-android-arm64.apk` | GitHub Release | Native Android app (arm64, signed with the InTouch distribution key) |
 | `ghcr.io/sircollins-agency/intouch-relay` | GHCR | Relay container (tag `v0.1.0`, `latest`) |
+| `site/index.html` | GitHub Pages | Download page with install and verification steps |
 | Source archive | GitHub | Auto-generated per tag |
 
 Supported targets in the release workflow:
@@ -94,7 +96,63 @@ cargo build --release --workspace
 ./target/release/intouch-relay --help
 ```
 
+### Android
+
+Requirements: Android SDK (platform 36), NDK 27, JDK 17+, Rust targets `aarch64-linux-android` (and others as needed), `cargo-ndk`.
+
+```sh
+cargo ndk -t arm64-v8a -o mobile/app/src/main/jniLibs build --profile mobile -p intouch-jni
+cd mobile && ./gradlew :app:assembleRelease
+```
+
 SQLCipher is compiled from source through `rusqlite` feature `bundled-sqlcipher-vendored-openssl`; the first build is slow (roughly 10–15 minutes on a modest machine) and later builds are cached by Cargo.
+
+#### Signing
+
+Release builds are signed with an EC (P-256) distribution key. The keystore is never
+committed; the build reads it from four environment variables:
+
+| Variable | Purpose |
+|---|---|
+| `INTOUCH_KEYSTORE` | Absolute path to the `.jks` keystore |
+| `INTOUCH_KEYSTORE_PASSWORD` | Keystore password |
+| `INTOUCH_KEY_ALIAS` | Key alias (default `intouch`) |
+| `INTOUCH_KEY_PASSWORD` | Key password |
+
+Without `INTOUCH_KEYSTORE` the release variant falls back to the local debug key so a
+clean checkout still produces an installable APK. CI reads the same values from the
+`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and
+`ANDROID_KEY_PASSWORD` repository secrets.
+
+The v0.01 signing certificate fingerprint is:
+
+```
+SHA-256  <filled in by the release build>
+```
+
+Keep the keystore off the repository and off CI: if it is lost, future versions cannot
+be installed as an update over an existing v0.01 install. The certificate digest is
+stable for the lifetime of the app, so it is safe to publish.
+
+### Release lanes (fastlane)
+
+`fastlane/Fastfile` wraps the same steps that CI runs, without any store dependency:
+
+```sh
+bundle install
+bundle exec fastlane android test          # JVM unit tests
+bundle exec fastlane android build variant:release
+GITHUB_TOKEN=... bundle exec fastlane android release tag:v0.1.0
+```
+
+`build` compiles the APK, stages it in `dist/` with a `.sha256` file. `release` runs
+`build` and then `set_github_release`, uploading the staged artifacts to GitHub.
+`republish` re-uploads `dist/*` to an existing release. Set `AAPT2_OVERRIDE` on hosts
+where the SDK's `aapt2` cannot execute (see the aarch64 note below).
+
+On an aarch64 host without an x86_64 emulator, pass an `aapt2` shim
+(`-Pandroid.aapt2FromMavenOverride=/path/to/aapt2`) and build with a single Gradle
+worker; the project's `mobile/gradle.properties` already limits memory and concurrency.
 
 ## Verification
 

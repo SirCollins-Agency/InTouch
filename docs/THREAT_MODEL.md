@@ -1,6 +1,6 @@
 # InTouch v0.01 — Threat Model
 
-**Scope:** `intouch-core`, `intouch-cli`, `intouch-relay` and the embedded local web client, as shipped in v0.01 (release 0.1.0).
+**Scope:** `intouch-core`, `intouch-cli`, `intouch-jni`, `intouch-relay` and the native Android app, as shipped in v0.01 (release 0.1.0).
 
 This document describes what InTouch v0.01 protects, what it explicitly does not protect, and which assumptions the design depends on. It follows a lightweight STRIDE-style structure. It is a working document: every release must re-evaluate it.
 
@@ -19,16 +19,16 @@ This document describes what InTouch v0.01 protects, what it explicitly does not
 ## 2. Trust boundaries
 
 ```text
-[user] ⇄ [intouch CLI / local web UI] ⇄ [intouch-core] ⇄ [vault files]
-                                              │
-                                              ▼
-                                       [intouch-relay]  ← untrusted for content
+[user] ⇄ [Android app / CLI] ⇄ [intouch-core] ⇄ [vault files]
+                                     │
+                                     ▼
+                              [intouch-relay]  ← untrusted for content
 ```
 
 - **The local device is trusted** while it is not compromised. v0.01 has no secure enclave, no remote attestation and no protection against malware running as the same user.
 - **The relay is untrusted for confidentiality and integrity of content.** It is trusted only for availability (and only to the extent the operator chooses).
 - **Other InTouch users are untrusted** until their invitation signature and identifier binding verify.
-- **The browser is semi-trusted.** The local web UI is served from `127.0.0.1`; any other local process that can reach the port can call the local API. The default bind is loopback-only for this reason.
+- **The mobile OS is part of the trusted base.** The Android app keeps the vault in app-private storage and calls the Rust core in-process over JNI. A rooted/compromised device, malicious accessibility service, or compromised OS can defeat local protections.
 
 ## 3. Threats and mitigations
 
@@ -60,8 +60,8 @@ v0.01 provides cryptographic proof that a given key signed an envelope, but no d
 |---|---|---|
 | Relay operator reads messages | X25519 + HKDF-SHA256 + XChaCha20-Poly1305 end-to-end encryption | Metadata (sender, recipient, time, size) is visible |
 | Stolen device reads vault | SQLCipher encryption with Argon2id KDF | Weak passphrases can be brute-forced offline |
-| Local web API exposed to the network | Default bind `127.0.0.1`; no CORS-enabled cross-origin access | `--bind 0.0.0.0` moves the API outside this boundary and is unsupported for shared machines |
-| Browser injection (XSS) steals plaintext | UI escapes all message and contact content before insertion; no third-party scripts | A compromised local process could still read the API |
+| Local secret leakage through UI surface | Native Compose renders text; no HTML/JS execution surface, no local web API | Clipboard, screenshots, and Android backups are platform behaviors to harden further |
+| Malicious rendered content executes code | Native UI renders message/contact strings as text (no WebView/HTML) | A compromised OS/app process can still access memory |
 | Traffic analysis | None beyond TLS to the relay | Timing and envelope sizes are observable |
 
 ### 3.5 Denial of service
@@ -104,7 +104,7 @@ v0.01 does not implement sealed sender, cover traffic, padding or onion routing.
 
 ## 6. Out of scope for v0.01
 
-- Compromised operating system or browser.
+- Compromised operating system, rooted device, or malicious co-resident app with elevated access.
 - Malicious relay colluding with a network observer to correlate users.
 - Global passive adversaries.
 - Deniable messaging.
@@ -112,7 +112,7 @@ v0.01 does not implement sealed sender, cover traffic, padding or onion routing.
 - Multi-device identity sync.
 - Group messaging and MLS.
 - Voice, video and file transfer.
-- Android/iOS client security.
+- iOS client security (no iOS client ships in v0.01).
 
 ## 7. Reporting
 

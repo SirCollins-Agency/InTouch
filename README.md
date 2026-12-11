@@ -2,7 +2,7 @@
 
 **Connect. Communicate. Collaborate. Coordinate.**
 
-This is the first executable InTouch foundation: a local-first, end-to-end encrypted, one-to-one messaging loop with a CLI, a local web client and a store-and-forward relay. It implements the identity, envelope and storage layers of the [InTouch Blueprint v0.0.1](https://github.com/SirCollins-Agency/InTouch/blob/main/docs/BLUEPRINT.md) in Rust.
+This is the first executable InTouch foundation: a local-first, end-to-end encrypted, one-to-one messaging loop with a Rust systems core, a CLI, a native Android app, and a store-and-forward relay. It implements the identity, envelope and storage layers of the [InTouch Blueprint v0.0.1](https://github.com/SirCollins-Agency/InTouch/blob/main/docs/BLUEPRINT.md) in Rust.
 
 ## Highlights
 
@@ -12,9 +12,18 @@ This is the first executable InTouch foundation: a local-first, end-to-end encry
 - **End-to-end encryption** — a fresh X25519 ephemeral key per message, HKDF-SHA256 and XChaCha20-Poly1305, signed by the sender.
 - **Store-and-forward relay** — opaque envelopes, signed fetch/ack, replay protection and mailbox limits.
 - **Offline-first** — compose and queue messages while the relay is unreachable; deliver on the next sync.
-- **Local web client** — `intouch web` serves a responsive, accessible UI on loopback.
+- **Native Android app** — Kotlin + Jetpack Compose (Material 3), powered by the Rust core over JNI. No WebView, no web runtime.
 
-## Install
+## Design
+
+The mobile UI is native and built to feel intentional, not generic:
+
+- **Signal/WhatsApp** — conversation clarity, readable bubbles, obvious delivery/queued state.
+- **iMessage** — calm hierarchy and polish.
+- **Linear** — typographic discipline and restrained chrome.
+- **Material 3** — accessible, touch-first, motion with meaning.
+
+## Install (CLI / relay)
 
 ```sh
 # Private repository: a token with Contents: Read is required.
@@ -48,10 +57,27 @@ intouch contact list
 intouch send @bob "Hello from InTouch"
 intouch sync
 intouch messages
-
-# 5. Or use the web client
-intouch web   # http://127.0.0.1:8787
 ```
+
+## Android app
+
+The Android client lives in [`mobile/`](mobile/) (native Kotlin/Compose). It uses the same `intouch-core` via `intouch-jni`.
+
+```sh
+# Prereqs: Android SDK/NDK, Rust Android targets, cargo-ndk
+rustup target add aarch64-linux-android
+cargo install cargo-ndk
+
+# Build the JNI library for the device ABI
+cargo ndk -t arm64-v8a -o mobile/app/src/main/jniLibs build --profile mobile -p intouch-jni
+
+# Build the APK
+cd mobile
+./gradlew :app:assembleDebug
+# APK: mobile/app/build/outputs/apk/debug/app-debug.apk
+```
+
+On-device flow: create/unlock identity → create invite → share `intouch://` link → add contact → send/sync.
 
 ## Commands
 
@@ -66,7 +92,6 @@ intouch web   # http://127.0.0.1:8787
 | `intouch sync` | Fetch new mail and flush the outbox |
 | `intouch messages [--with <contact>]` | Show recent messages |
 | `intouch relay set\|show` | Manage the default relay |
-| `intouch web` | Open the local web client |
 | `intouch export` | Export public vault JSON |
 | `intouch doctor` | Check vault, relay and queue health |
 
@@ -89,10 +114,11 @@ docker run --rm -p 8788:8788 -v intouch-relay-data:/data \
 - [Distribution](docs/DISTRIBUTION.md)
 - [Blueprint](docs/BLUEPRINT.md)
 - [Security policy](SECURITY.md)
+- [ADR 0004 — QVAC intelligence adapter](docs/adr/0004-qvac-intelligence-adapter.md)
 
 ## Status and scope
 
-InTouch is being built in rings. v0.01 is the Ring 0 foundation. Direct iroh transport, PKARR discovery, MLS group messaging, Spaces, media, multi-device sync and mobile clients are planned but not included. See [ARCHITECTURE.md](docs/ARCHITECTURE.md) §10 for the deferred-work table.
+InTouch is being built in rings. v0.01 is the Ring 0 foundation. Direct iroh transport, PKARR discovery, MLS group messaging, Spaces, media, multi-device sync and a native iOS client are planned but not included. On-device intelligence (QVAC) is Ring 3: v0.01 defines the adapter seam but ships no models. See [ARCHITECTURE.md](docs/ARCHITECTURE.md) §10 for the deferred-work table.
 
 ## Security
 

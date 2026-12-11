@@ -15,8 +15,10 @@ Product milestone: **InTouch v0.01 — Foundation**.
 - SQLCipher vault with Argon2id passphrase KDF, secure file permissions and JSON export.
 - Store-and-forward relay with signed fetch/ack, replay protection, body limits and per-recipient mailbox caps.
 - Offline outbox with retry through `intouch sync`.
-- CLI: `init`, `whoami`, `invite`, `contact add|list`, `send`, `sync`, `messages`, `relay set|show`, `web`, `export`, `doctor`.
-- Embedded local web client with responsive layout, light/dark schemes, reduced-motion support and accessible controls.
+- CLI: `init`, `whoami`, `invite`, `contact add|list`, `send`, `sync`, `messages`, `relay set|show`, `export`, `doctor`.
+- Native Android app (Kotlin + Jetpack Compose, Material 3) with Rust core over JNI — no WebView, no web runtime.
+- Optional intelligence seam (`IntelligenceAdapter`) per blueprint §10; v0.01 ships no models, and messaging never depends on AI (ADR 0004).
+- Mobile-first UX inspired by best-in-class messaging craft (Signal/WhatsApp conversation clarity, iMessage polish, Linear typography discipline) implemented as native Compose.
 - Release workflow for Linux, macOS and Windows archives with SHA-256 checksums.
 - GHCR relay container plus `Dockerfile` and `docker-compose.yml`.
 - `install.sh` with checksum verification and private-release token support.
@@ -26,8 +28,8 @@ Product milestone: **InTouch v0.01 — Foundation**.
 ### Security
 
 - Relay never receives plaintext or secret keys.
-- Local web API binds to loopback by default.
-- UI escapes all user-controlled content before rendering.
+- Android app stores the encrypted vault in app-private storage; no local web API.
+- Native UI renders user content as text (no HTML execution surface).
 - Vault passphrase can be supplied interactively, through `INTOUCH_PASSPHRASE`, or a hidden CLI flag; interactive input is preferred.
 
 ### Known limitations

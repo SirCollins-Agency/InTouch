@@ -82,7 +82,7 @@ say ""
 say "Next:"
 say "  ${INSTALL_DIR}/intouch init @yourhandle --name \"Your Name\""
 say "  ${INSTALL_DIR}/intouch-relay"
-say "  ${INSTALL_DIR}/intouch web"
+say "  ${INSTALL_DIR}/intouch --help"
 say ""
 case ":${PATH}:" in
   *":${INSTALL_DIR}:"*) ;;

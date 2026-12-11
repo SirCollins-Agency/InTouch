@@ -1,4 +1,4 @@
-.PHONY: help build release test fmt fmt-check lint check run web relay install clean
+.PHONY: help build release test fmt fmt-check lint check run relay android android-apk install clean
 
 help:
 	@echo "InTouch v0.01"
@@ -10,7 +10,8 @@ help:
 	@echo "  make lint       Run clippy with warnings denied"
 	@echo "  make check      Run fmt-check, lint and test"
 	@echo "  make run        Show CLI help"
-	@echo "  make web        Start the local web client"
+	@echo "  make relay      Start a local relay"
+	@echo "  make android    Build the Android debug APK (requires Android SDK/NDK)"
 	@echo "  make relay      Start a local relay"
 	@echo "  make clean      Remove build output"
 
@@ -37,11 +38,15 @@ check: fmt-check lint test
 run:
 	cargo run -p intouch-cli -- --help
 
-web:
-	cargo run -p intouch-cli -- web
 
 relay:
 	cargo run -p intouch-relay -- --addr 127.0.0.1:8788
+
+android:
+	cd mobile && ANDROID_HOME=$${ANDROID_HOME:-/opt/android-sdk} ./gradlew :app:assembleDebug
+
+android-apk: android
+	@ls -lh mobile/app/build/outputs/apk/debug/*.apk
 
 install:
 	./install.sh

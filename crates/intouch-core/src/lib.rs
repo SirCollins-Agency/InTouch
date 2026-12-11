@@ -12,6 +12,7 @@ pub mod identity;
 pub mod invite;
 pub mod relay_client;
 pub mod store;
+pub mod workflow;
 
 pub use config::{DEFAULT_RELAY_URL, VaultPaths};
 pub use envelope::Envelope;
@@ -20,6 +21,7 @@ pub use identity::{Identity, IdentityId, PublicIdentity};
 pub use invite::{Contact, Invite};
 pub use relay_client::RelayClient;
 pub use store::{MessageDirection, OutboxItem, StoredMessage, Vault};
+pub use workflow::{SendOutcome, SyncReport, send_message, sync_vault};
 
 /// Human-readable product version used in protocol metadata and the UI.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

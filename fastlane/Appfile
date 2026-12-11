@@ -1,0 +1,7 @@
+# frozen_string_literal: true
+
+# fastlane reads this when a lane needs the application identifier. InTouch is
+# not shipped through a store, so there is no store credential here on purpose.
+package_name("agency.oneorigin.intouch")
+
+# Optional: set FASTLANE_USER if App Store Connect access is ever added for iOS.

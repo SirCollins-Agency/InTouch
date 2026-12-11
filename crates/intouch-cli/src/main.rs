@@ -1,12 +1,10 @@
-mod web;
-
-use std::collections::BTreeSet;
 use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
-use intouch_core::{Envelope, RelayClient, StoredMessage, Vault, VaultPaths, invite::Invite};
+use intouch_core::workflow::{send_message, sync_vault};
+use intouch_core::{RelayClient, StoredMessage, Vault, VaultPaths, invite::Invite};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -92,16 +90,6 @@ enum Command {
         command: RelayCommand,
     },
 
-    /// Open the local InTouch web client.
-    Web {
-        /// Port to listen on.
-        #[arg(long, default_value_t = 8787)]
-        port: u16,
-        /// Address to bind. Keep the default for local-only access.
-        #[arg(long, default_value = "127.0.0.1")]
-        bind: std::net::IpAddr,
-    },
-
     /// Export the public vault contents as JSON.
     Export {
         /// Write to a file instead of standard output.
@@ -130,14 +118,6 @@ enum RelayCommand {
     Set { url: String },
     /// Show the configured relay.
     Show,
-}
-
-#[derive(Debug, Default)]
-struct SyncReport {
-    received: usize,
-    duplicates: usize,
-    delivered: usize,
-    errors: Vec<String>,
 }
 
 #[tokio::main]
@@ -265,25 +245,16 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             if body.trim().is_empty() {
                 bail!("message cannot be empty");
             }
-            let envelope = Envelope::seal(vault.identity(), &contact, &body)?;
-            let relay_url = relay
-                .clone()
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| contact.relay_url.clone());
-            vault.insert_outgoing(&contact, &body, &envelope, "queued")?;
-            vault.enqueue_outbox(&envelope, &relay_url)?;
-
-            let client = RelayClient::new(&relay_url)?;
-            match client.post_envelope(&envelope).await {
-                Ok(()) => {
-                    vault.mark_outbox_sent(envelope.id())?;
-                    println!("Sent to {} via {relay_url}", contact.handle);
-                }
-                Err(error) => {
-                    vault.mark_outbox_failed(envelope.id(), &error.to_string())?;
-                    println!("Queued for {} — relay unavailable: {error}", contact.handle);
-                    println!("Run `intouch sync` when the relay is reachable.");
-                }
+            let outcome = send_message(&vault, &contact, &body, relay.as_deref()).await?;
+            if outcome.delivered {
+                println!("Sent to {} via {}", contact.handle, contact.relay_url);
+            } else {
+                println!(
+                    "Queued for {} — relay unavailable: {}",
+                    contact.handle,
+                    outcome.error.unwrap_or_default()
+                );
+                println!("Run `intouch sync` when the relay is reachable.");
             }
         }
 
@@ -333,11 +304,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 println!("{}", vault.relay_url()?);
             }
         },
-
-        Command::Web { port, bind } => {
-            let vault = open_vault(&paths, &passphrase)?;
-            web::serve(bind, port, vault).await?;
-        }
 
         Command::Export { output } => {
             let vault = open_vault(&paths, &passphrase)?;
@@ -446,84 +412,4 @@ fn print_messages(messages: &[StoredMessage]) {
         );
     }
     let _ = std::io::stdout().flush();
-}
-
-async fn sync_vault(vault: &Vault) -> anyhow::Result<SyncReport> {
-    let mut report = SyncReport::default();
-    let identity = vault.identity().clone();
-    let mut relays = BTreeSet::new();
-    relays.insert(vault.relay_url()?);
-    for contact in vault.list_contacts()? {
-        relays.insert(contact.relay_url);
-    }
-
-    for relay in relays {
-        let client = match RelayClient::new(&relay) {
-            Ok(client) => client,
-            Err(error) => {
-                report.errors.push(format!("{relay}: {error}"));
-                continue;
-            }
-        };
-        let envelopes = match client.fetch(&identity).await {
-            Ok(envelopes) => envelopes,
-            Err(error) => {
-                report.errors.push(format!("{relay}: {error}"));
-                continue;
-            }
-        };
-        if envelopes.is_empty() {
-            continue;
-        }
-
-        let mut ack_ids = Vec::new();
-        let mut pending = Vec::new();
-        for envelope in envelopes {
-            match envelope.open(&identity) {
-                Ok(body) => pending.push((envelope, body)),
-                Err(error) => report
-                    .errors
-                    .push(format!("could not decrypt message: {error}")),
-            }
-        }
-        for (envelope, body) in pending {
-            if vault.insert_incoming(&envelope, &body)? {
-                report.received += 1;
-            } else {
-                report.duplicates += 1;
-            }
-            ack_ids.push(envelope.id().to_string());
-        }
-        if !ack_ids.is_empty()
-            && let Err(error) = client.ack(&identity, ack_ids).await
-        {
-            report
-                .errors
-                .push(format!("{relay}: could not acknowledge messages: {error}"));
-        }
-    }
-
-    let items = vault.outbox_items(100)?;
-    for item in items {
-        let envelope = Envelope::from_json(&item.envelope_json)?;
-        let client = match RelayClient::new(&item.relay_url) {
-            Ok(client) => client,
-            Err(error) => {
-                report.errors.push(format!("{}: {error}", item.relay_url));
-                continue;
-            }
-        };
-        match client.post_envelope(&envelope).await {
-            Ok(()) => {
-                vault.mark_outbox_sent(item.id)?;
-                report.delivered += 1;
-            }
-            Err(error) => {
-                vault.mark_outbox_failed(item.id, &error.to_string())?;
-                report.errors.push(format!("{}: {error}", item.relay_url));
-            }
-        }
-    }
-
-    Ok(report)
 }

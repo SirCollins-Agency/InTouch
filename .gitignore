@@ -19,6 +19,9 @@ credentials/
 target/
 **/*.rs.bk
 
+# Android native libraries (built by cargo-ndk, not checked in)
+mobile/app/src/main/jniLibs/
+
 # Kotlin, Gradle and Android
 .gradle/
 .kotlin/
