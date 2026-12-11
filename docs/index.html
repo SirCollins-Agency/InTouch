@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>InTouch — private conversation, close at hand</title>
+<meta name="description" content="InTouch is a local-first, end-to-end encrypted messenger for Android. No account, no ads, no cloud. Download v0.01.">
+<meta name="color-scheme" content="dark light">
+<meta property="og:title" content="InTouch — private conversation, close at hand">
+<meta property="og:description" content="A local-first, end-to-end encrypted messenger for Android. Download v0.01.">
+<meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230B0B12'/%3E%3Cpath d='M9 10.5h14M9 16h9M9 21.5h6' stroke='%23A78BFA' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #0a0a10;
+    --bg-raised: #12121c;
+    --bg-inset: #171724;
+    --text: #f2f0f7;
+    --muted: #a6a2b8;
+    --faint: #77738c;
+    --iris: #a78bfa;
+    --iris-strong: #8b6cf6;
+    --iris-dim: #2a2144;
+    --line: #26243a;
+    --ok: #6ee7b7;
+    --radius: 18px;
+    --max: 1060px;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f7f5fb;
+      --bg-raised: #ffffff;
+      --bg-inset: #f0edf7;
+      --text: #17141f;
+      --muted: #5d5871;
+      --faint: #7b7590;
+      --iris: #6d4de0;
+      --iris-strong: #5b3ad0;
+      --iris-dim: #e7e1fb;
+      --line: #e2ddef;
+      --ok: #067a5b;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1000px 560px at 78% -12%, color-mix(in oklab, var(--iris) 16%, transparent), transparent 70%),
+      radial-gradient(800px 500px at 8% 8%, color-mix(in oklab, var(--iris) 8%, transparent), transparent 65%),
+      var(--bg);
+    color: var(--text);
+    font: 16px/1.65 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  a { color: inherit; }
+  .wrap { max-width: var(--max); margin: 0 auto; padding: 0 24px; }
+  .skip { position: absolute; left: -9999px; }
+  .skip:focus { left: 16px; top: 16px; z-index: 9; background: var(--bg-raised); padding: 10px 14px; border-radius: 10px; }
+  :focus-visible { outline: 2px solid var(--iris); outline-offset: 3px; border-radius: 8px; }
+
+  nav {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 22px 0 0;
+  }
+  .brand { display: inline-flex; align-items: center; gap: 12px; text-decoration: none; font-weight: 650; letter-spacing: -0.01em; }
+  .mark {
+    width: 34px; height: 34px; border-radius: 11px;
+    background: linear-gradient(150deg, var(--iris-strong), #5b3ad0 60%, #3b2470);
+    display: grid; place-items: center; box-shadow: 0 8px 24px -12px var(--iris);
+  }
+  .mark svg { width: 19px; height: 19px; }
+  .nav-links { display: flex; gap: 20px; font-size: 14px; color: var(--muted); }
+  .nav-links a { text-decoration: none; }
+  .nav-links a:hover { color: var(--text); }
+
+  header.hero { padding: 84px 0 24px; display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 56px; align-items: center; }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-size: 12.5px; letter-spacing: 0.09em; text-transform: uppercase;
+    color: var(--iris); font-weight: 600;
+    border: 1px solid var(--line); background: var(--bg-raised);
+    padding: 7px 12px; border-radius: 999px;
+  }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+  h1 {
+    font: 600 clamp(40px, 6vw, 64px)/1.04 ui-serif, "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+    letter-spacing: -0.025em; margin: 22px 0 18px; text-wrap: balance;
+  }
+  h1 em { font-style: normal; color: var(--iris); }
+  .lede { font-size: clamp(16.5px, 1.6vw, 18.5px); color: var(--muted); max-width: 36ch; margin: 0 0 30px; }
+  .cta-row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+  .button {
+    display: inline-flex; align-items: center; gap: 11px; text-decoration: none;
+    background: linear-gradient(180deg, var(--iris), var(--iris-strong));
+    color: #140f22; font-weight: 700; font-size: 15.5px;
+    padding: 14px 20px; border-radius: 14px;
+    box-shadow: 0 16px 40px -18px var(--iris-strong), inset 0 1px 0 rgb(255 255 255 / 28%);
+    transition: transform 140ms ease, box-shadow 140ms ease;
+  }
+  .button:hover { transform: translateY(-1px); box-shadow: 0 22px 46px -18px var(--iris-strong), inset 0 1px 0 rgb(255 255 255 / 30%); }
+  .button small { font-weight: 600; opacity: 0.72; font-size: 12.5px; }
+  .ghost {
+    text-decoration: none; font-size: 15px; color: var(--text); font-weight: 600;
+    padding: 13px 16px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg-raised);
+  }
+  .ghost:hover { border-color: var(--faint); }
+  .micro { margin-top: 18px; font-size: 13px; color: var(--faint); display: flex; flex-wrap: wrap; gap: 8px 16px; }
+  .micro span { display: inline-flex; align-items: center; gap: 6px; }
+
+  .preview {
+    background: linear-gradient(180deg, var(--bg-raised), var(--bg-inset));
+    border: 1px solid var(--line); border-radius: 26px; padding: 20px;
+    box-shadow: 0 40px 80px -50px rgb(0 0 0 / 80%);
+    transform: rotate(1.2deg);
+  }
+  .preview-head { display: flex; align-items: center; gap: 11px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+  .avatar { width: 38px; height: 38px; border-radius: 50%; background: linear-gradient(140deg, #a78bfa, #7c5ce0 55%, #4c2fa8); flex: none; }
+  .preview-name { font-weight: 650; font-size: 14.5px; }
+  .preview-sub { font-size: 12px; color: var(--faint); display: flex; align-items: center; gap: 5px; }
+  .thread { padding-top: 16px; display: grid; gap: 10px; }
+  .bubble { max-width: 84%; padding: 11px 14px; border-radius: 16px; font-size: 14.5px; line-height: 1.5; }
+  .in { background: var(--bg-inset); border: 1px solid var(--line); border-bottom-left-radius: 6px; justify-self: start; }
+  .out { background: linear-gradient(160deg, var(--iris-dim), color-mix(in oklab, var(--iris) 26%, var(--bg-inset))); border: 1px solid color-mix(in oklab, var(--iris) 34%, var(--line)); border-bottom-right-radius: 6px; justify-self: end; }
+  .meta { display: block; margin-top: 5px; font-size: 10.5px; color: var(--faint); text-align: right; letter-spacing: 0.02em; }
+
+  section { padding: 64px 0; border-top: 1px solid var(--line); margin-top: 56px; }
+  h2 { font: 600 clamp(24px, 3.2vw, 32px)/1.2 ui-serif, Georgia, serif; letter-spacing: -0.02em; margin: 0 0 10px; }
+  .section-lede { color: var(--muted); margin: 0 0 34px; max-width: 62ch; }
+
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; counter-reset: step; }
+  .step { background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; }
+  .step::before {
+    counter-increment: step; content: counter(step);
+    display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 9px;
+    background: var(--iris-dim); color: var(--iris); font-weight: 700; font-size: 13px; margin-bottom: 14px;
+  }
+  .step h3 { margin: 0 0 6px; font-size: 16px; letter-spacing: -0.01em; }
+  .step p { margin: 0; color: var(--muted); font-size: 14.5px; }
+  .step code { font-size: 12.5px; }
+
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  code { background: var(--bg-inset); border: 1px solid var(--line); padding: 1px 6px; border-radius: 6px; font-size: 0.9em; }
+  pre { background: var(--bg-inset); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; overflow-x: auto; font-size: 13px; line-height: 1.7; margin: 0; }
+  pre .k { color: var(--iris); }
+
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .card { background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; }
+  .card h3 { margin: 0 0 7px; font-size: 15.5px; letter-spacing: -0.01em; display: flex; gap: 9px; align-items: center; }
+  .card p { margin: 0; color: var(--muted); font-size: 14.5px; }
+  .ico { color: var(--iris); flex: none; }
+
+  .limits { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; align-items: start; }
+  .limits ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 15px; }
+  .limits li { margin-bottom: 9px; }
+  .callout { background: var(--bg-raised); border: 1px solid var(--line); border-left: 3px solid var(--iris); border-radius: 12px; padding: 18px 20px; color: var(--muted); font-size: 14.5px; }
+
+  footer { padding: 46px 0 64px; border-top: 1px solid var(--line); margin-top: 60px; display: flex; flex-wrap: wrap; gap: 14px 28px; justify-content: space-between; color: var(--faint); font-size: 13.5px; }
+  footer a { text-decoration: none; color: var(--muted); }
+  footer a:hover { color: var(--text); }
+  .foot-links { display: flex; flex-wrap: wrap; gap: 18px; }
+
+  @media (max-width: 860px) {
+    header.hero { grid-template-columns: 1fr; gap: 42px; padding-top: 56px; }
+    .preview { transform: none; max-width: 460px; }
+    .steps, .grid { grid-template-columns: 1fr; }
+    .limits { grid-template-columns: 1fr; }
+    .nav-links { display: none; }
+  }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<div class="wrap">
+  <nav aria-label="Primary">
+    <a class="brand" href="./">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M5 7h14M5 12h9M5 17h5" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg>
+      </span>
+      InTouch
+    </a>
+    <div class="nav-links">
+      <a href="#install">Install</a>
+      <a href="#verify">Verify</a>
+      <a href="https://github.com/SirCollins-Agency/InTouch">GitHub</a>
+    </div>
+  </nav>
+
+  <header class="hero">
+    <div>
+      <span class="eyebrow"><span class="dot" aria-hidden="true"></span> Android · v0.01 preview</span>
+      <h1>Private conversation, <em>close at hand.</em></h1>
+      <p class="lede">InTouch is a local-first, end-to-end encrypted messenger. No account, no ads, no cloud copy of your messages.</p>
+      <div class="cta-row">
+        <a class="button" href="https://github.com/SirCollins-Agency/InTouch/releases/latest/download/InTouch-v0.1.0-android.apk">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          Download for Android
+          <small>APK · 12 MB</small>
+        </a>
+        <a class="ghost" href="https://github.com/SirCollins-Agency/InTouch/releases/tag/v0.1.0">Release notes</a>
+      </div>
+      <p class="micro">
+        <span>Android 8.0+</span><span>32 &amp; 64-bit ARM</span><span>Signed APK</span>
+      </p>
+    </div>
+
+    <div class="preview" aria-hidden="true">
+      <div class="preview-head">
+        <div class="avatar"></div>
+        <div>
+          <div class="preview-name">Amara</div>
+          <div class="preview-sub"><span class="dot"></span> end-to-end encrypted</div>
+        </div>
+      </div>
+      <div class="thread">
+        <div class="bubble in">The blueprint is ready. Sent you the invite.<span class="meta">09:41</span></div>
+        <div class="bubble out">Added. Key verified on my side.<span class="meta">09:42 · delivered</span></div>
+        <div class="bubble in">No server ever sees this.<span class="meta">09:42</span></div>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section id="install" aria-labelledby="install-title">
+      <h2 id="install-title">Install in three steps</h2>
+      <p class="section-lede">InTouch is distributed directly, not through a store. Download the APK, allow the install, and create your identity — the passphrase never leaves the device.</p>
+      <div class="steps">
+        <div class="step">
+          <h3>Download the APK</h3>
+          <p>Tap the download button above on your Android phone, or scan the code below from the release page.</p>
+        </div>
+        <div class="step">
+          <h3>Allow the install</h3>
+          <p>Android asks once: allow your browser or file manager to install unknown apps. The APK is signed; its fingerprint is below.</p>
+        </div>
+        <div class="step">
+          <h3>Create an identity</h3>
+          <p>Choose a handle and a passphrase of at least 8 characters. Share an invite to connect with someone.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="verify" aria-labelledby="verify-title">
+      <h2 id="verify-title">Verify before you trust</h2>
+      <p class="section-lede">Every release ships a SHA-256 checksum. Compare it after download, or check the signer certificate with <code>apksigner</code>.</p>
+      <pre><span class="k">$</span> sha256sum -c InTouch-v0.1.0-android.apk.sha256
+InTouch-v0.1.0-android.apk: OK
+
+<span class="k">$</span> apksigner verify --print-certs InTouch-v0.1.0-android.apk
+Signer #1 certificate SHA-256 digest: AE:BB:09:EA:78:C0:71:70:DE:4F:10:CA:05:C5:30:AA:D7:5B:BD:5C:43:6A:2B:39:75:DE:37:1C:6A:4E:63:0A</pre>
+      <p class="micro">The checksum file is published beside the APK as <code>.sha256</code>.</p>
+    </section>
+
+    <section aria-labelledby="inside-title">
+      <h2 id="inside-title">What is inside</h2>
+      <p class="section-lede">A small, deliberate foundation built on the InTouch Blueprint: the messaging loop, done properly, before anything else.</p>
+      <div class="grid">
+        <div class="card">
+          <h3><svg class="ico" width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3 5 6v6c0 4.4 3 8.1 7 9 4-0.9 7-4.6 7-9V6l-7-3Z" stroke="currentColor" stroke-width="1.8"/><path d="m9.5 12 1.8 1.8L15 10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg> End-to-end encrypted</h3>
+          <p>Per-message ephemeral X25519, HKDF-SHA256 and XChaCha20-Poly1305. The relay only ever handles sealed envelopes.</p>
+        </div>
+        <div class="card">
+          <h3><svg class="ico" width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="6" width="17" height="13" rx="3" stroke="currentColor" stroke-width="1.8"/><path d="M8 3.5v3M16 3.5v3M3.5 11h17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg> Local-first</h3>
+          <p>The SQLCipher vault lives on your phone, unlocked with an Argon2id-derived key. Compose offline; messages queue and send on the next sync.</p>
+        </div>
+        <div class="card">
+          <h3><svg class="ico" width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="8" r="3.4" stroke="currentColor" stroke-width="1.8"/><path d="M4.5 20c0-3.4 3.4-5.5 7.5-5.5s7.5 2.1 7.5 5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg> Self-certifying identity</h3>
+          <p>An Ed25519 key pair, a canonical @handle, and an <code>itk1…</code> id derived from the key. No central directory.</p>
+        </div>
+        <div class="card">
+          <h3><svg class="ico" width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h16M4 12h10M4 17h13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg> Native, not a website</h3>
+          <p>Kotlin and Jetpack Compose with a Rust core over JNI. No WebView, no HTML, no JavaScript runtime.</p>
+        </div>
+        <div class="card">
+          <h3><svg class="ico" width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3v18M3 12h18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="12" r="8.2" stroke="currentColor" stroke-width="1.8"/></svg> Your relay, your rules</h3>
+          <p>Point the app at any InTouch relay — your own server, a community one, or a local machine while testing.</p>
+        </div>
+        <div class="card">
+          <h3><svg class="ico" width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M7 8V6a5 5 0 0 1 10 0v2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><rect x="4.5" y="8" width="15" height="12" rx="3" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="14" r="1.4" fill="currentColor"/></svg> No account, no tracking</h3>
+          <p>There is nothing to sign up for and no analytics SDK. The app does not ask for your phone number, email or contacts.</p>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="limits-title">
+      <h2 id="limits-title">What v0.01 does not do yet</h2>
+      <p class="section-lede">An honest preview is more useful than a polished claim. These are deliberate Ring 0 boundaries, not oversights.</p>
+      <div class="limits">
+        <ul>
+          <li>ARM Android only (32- and 64-bit); no x86 emulator build.</li>
+          <li>One-to-one messaging; groups, voice and video come later.</li>
+          <li>No multi-device sync or key recovery.</li>
+          <li>Static X25519 keys, so no double-ratchet forward secrecy yet.</li>
+        </ul>
+        <ul>
+          <li>Delivery needs a reachable relay; there is no peer-to-peer transport yet.</li>
+          <li>Handles are local labels, not globally unique names.</li>
+          <li>The relay can see sender and recipient ids, timing and envelope sizes — never contents.</li>
+          <li>No on-device AI models ship; the intelligence adapter is a seam (blueprint §10).</li>
+        </ul>
+      </div>
+      <p class="callout">This is a preview signed with a dedicated distribution key. Read <a href="https://github.com/SirCollins-Agency/InTouch/blob/main/docs/THREAT_MODEL.md">the threat model</a> before relying on it for sensitive work.</p>
+    </section>
+
+    <section aria-labelledby="auto-title">
+      <h2 id="auto-title">Prefer automatic updates?</h2>
+      <p class="section-lede">Add the release repository to <a href="https://github.com/ImranR98/Obtainium">Obtainium</a> and it will offer new versions as they are tagged. InTouch deliberately has no self-updater.</p>
+      <pre><span class="k">Obtainium → Add app →</span> https://github.com/SirCollins-Agency/InTouch</pre>
+    </section>
+  </main>
+
+  <footer>
+    <span>InTouch v0.01 · Built on the InTouch Blueprint v0.0.1</span>
+    <div class="foot-links">
+      <a href="https://github.com/SirCollins-Agency/InTouch">Source</a>
+      <a href="https://github.com/SirCollins-Agency/InTouch/releases">Releases</a>
+      <a href="https://github.com/SirCollins-Agency/InTouch/blob/main/SECURITY.md">Security</a>
+      <a href="https://github.com/SirCollins-Agency/InTouch/blob/main/docs/ARCHITECTURE.md">Architecture</a>
+    </div>
+  </footer>
+</div>
+</body>
+</html>
