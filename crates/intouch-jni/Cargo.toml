@@ -13,6 +13,7 @@ name = "intouch_jni"
 crate-type = ["cdylib"]
 
 [dependencies]
+chrono.workspace = true
 intouch-core = { path = "../intouch-core" }
 jni = "0.21"
 serde_json.workspace = true

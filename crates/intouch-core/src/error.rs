@@ -39,6 +39,18 @@ pub enum Error {
     #[error("invalid envelope: {0}")]
     InvalidEnvelope(String),
 
+    #[error("invalid profile: {0}")]
+    InvalidProfile(String),
+
+    #[error("invalid space: {0}")]
+    InvalidSpace(String),
+
+    #[error("permission denied: {0}")]
+    PermissionDenied(String),
+
+    #[error("QR error: {0}")]
+    Qr(String),
+
     #[error("cryptographic operation failed: {0}")]
     Crypto(String),
 

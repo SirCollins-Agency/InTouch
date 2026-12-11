@@ -12,13 +12,20 @@ android {
         applicationId = "agency.oneorigin.intouch"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
 
         ndk {
-            // Both 64-bit and 32-bit ARM, so any Android 8+ phone can install
-            // the one published APK. x86 builds exist only for emulators.
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            // Both 64-bit and 32-bit ARM, so the CI-built APK installs on any
+            // Android 8+ phone. A local build on an ARM64 host can pass
+            // -PintouchArm64Only when the 32-bit JNI library is unavailable;
+            // the APK then advertises only arm64-v8a instead of shipping a
+            // half-populated 32-bit slice.
+            abiFilters += if (project.hasProperty("intouchArm64Only")) {
+                listOf("arm64-v8a")
+            } else {
+                listOf("arm64-v8a", "armeabi-v7a")
+            }
         }
     }
 

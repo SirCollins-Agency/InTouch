@@ -1,12 +1,19 @@
 package agency.oneorigin.intouch.ui
 
 import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -19,15 +26,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -35,13 +50,18 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -50,17 +70,31 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import agency.oneorigin.intouch.Avatar as ProfileAvatarModel
+import agency.oneorigin.intouch.AvatarMode
 import agency.oneorigin.intouch.BuildConfig
 import agency.oneorigin.intouch.Contact
 import agency.oneorigin.intouch.Identity
-import agency.oneorigin.intouch.InviteInfo
+import agency.oneorigin.intouch.InviteCard
+import agency.oneorigin.intouch.Profile
+import agency.oneorigin.intouch.ProfileLink
+import agency.oneorigin.intouch.QrMatrix
 import agency.oneorigin.intouch.handleHost
 import agency.oneorigin.intouch.ui.theme.LocalInTouchColors
 import kotlinx.coroutines.delay
+import org.json.JSONObject
+import java.io.File
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.UUID
 
 private val expiryFormatter = DateTimeFormatter.ofPattern("d MMM, HH:mm")
+
+private val PROFILE_COLORS = listOf(
+    "#C8FF4D", "#E6FFAE", "#8FCC1E", "#1F7A5E",
+    "#9483FF", "#5E47D8", "#3D74C9", "#EFB45E",
+    "#C25A4A", "#9B4B8F", "#E8EEF6", "#3A4132",
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -137,32 +171,72 @@ private fun InlineError(message: String?) {
     }
 }
 
+/** Render a QR matrix produced by the Rust core. */
+@Composable
+fun QrCodeView(
+    matrix: QrMatrix,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = Color.White,
+        shape = RoundedCornerShape(24.dp),
+        modifier = modifier,
+    ) {
+        Canvas(Modifier.fillMaxSize().padding(14.dp)) {
+            if (matrix.size <= 0) return@Canvas
+            val quiet = 2
+            val total = matrix.size + quiet * 2
+            val module = size.minDimension / total
+            val offsetX = (size.width - module * total) / 2f
+            val offsetY = (size.height - module * total) / 2f
+            for (y in 0 until matrix.size) {
+                val row = matrix.rows.getOrNull(y) ?: continue
+                for (x in 0 until matrix.size) {
+                    if (row.getOrNull(x) != '1') continue
+                    drawRect(
+                        color = Color(0xFF0A0F07),
+                        topLeft = Offset(
+                            offsetX + (x + quiet) * module,
+                            offsetY + (y + quiet) * module,
+                        ),
+                        size = Size(module, module),
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun InviteSheet(
-    invite: InviteInfo?,
+    invite: InviteCard?,
     loading: Boolean,
     fallbackRelay: String,
     error: String?,
+    title: String = "Invite someone",
+    subtitle: String = "Scan the code or send the short link. It is signed with your Ed25519 key and expires automatically.",
     onRegenerate: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
             delay(1600)
             copied = false
         }
     }
+    val shareValue = invite?.shareUrl ?: invite?.uri.orEmpty()
 
     SheetShell(onDismiss = onDismiss) {
         SheetTitle(
-            title = "Invite someone",
-            subtitle = "A signed link that carries your public keys. It works once they add you — no server account needed.",
+            title = title,
+            subtitle = subtitle,
             icon = {
                 Surface(
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
                     shape = CircleShape,
                 ) {
                     Icon(
@@ -177,35 +251,72 @@ fun InviteSheet(
             },
         )
 
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            if (invite != null && invite.qr.size > 0) {
+                QrCodeView(
+                    matrix = invite.qr,
+                    modifier = Modifier.size(236.dp),
+                )
+            } else {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.size(236.dp),
+                ) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (loading) "Drawing your code…" else "No code yet",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
         Surface(
-            color = MaterialTheme.colorScheme.surfaceContainer,
+            color = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            SelectionContainer {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                 Text(
-                    text = invite?.uri ?: if (loading) "Creating a signed invitation…" else "Invitation unavailable",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                    lineHeight = 18.sp,
-                    color = if (invite == null) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    modifier = Modifier.padding(16.dp),
+                    text = "SHORT LINK",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
                 )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = when {
+                        invite == null && loading -> "Minting a private link…"
+                        invite == null -> "Unavailable"
+                        else -> invite.shareUrl
+                    },
+                    style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (invite?.shortError != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Short links need a reachable relay; the signed link below still works.",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
             }
         }
 
         InlineError(error)
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            androidx.compose.material3.Button(
+            Button(
                 onClick = {
-                    invite?.let {
-                        clipboard.setText(AnnotatedString(it.uri))
+                    if (shareValue.isNotBlank()) {
+                        clipboard.setText(AnnotatedString(shareValue))
                         copied = true
                     }
                 },
@@ -217,12 +328,12 @@ fun InviteSheet(
                 Spacer(Modifier.width(8.dp))
                 Text(if (copied) "Copied" else "Copy link")
             }
-            androidx.compose.material3.Button(
+            Button(
                 onClick = {
-                    invite?.let {
+                    if (shareValue.isNotBlank()) {
                         val send = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, it.uri)
+                            putExtra(Intent.EXTRA_TEXT, shareValue)
                             putExtra(Intent.EXTRA_SUBJECT, "Connect with me on InTouch")
                         }
                         context.startActivity(Intent.createChooser(send, "Share invitation"))
@@ -237,6 +348,7 @@ fun InviteSheet(
                 Text("Share")
             }
         }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -254,13 +366,37 @@ fun InviteSheet(
             TextButton(onClick = onRegenerate, enabled = !loading) {
                 Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("New code", style = MaterialTheme.typography.labelMedium)
+                Text("New link", style = MaterialTheme.typography.labelMedium)
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        TextButton(onClick = { expanded = !expanded }) {
+            Text(
+                text = if (expanded) "Hide full signed link" else "Show full signed link",
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+        if (expanded) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = invite?.uri ?: "…",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        lineHeight = 18.sp,
+                        modifier = Modifier.padding(14.dp),
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
         Text(
-            text = "Relay ${handleHost(invite?.relayUrl ?: fallbackRelay)} · invitations are signed with your Ed25519 key, so nobody can impersonate you.",
+            text = "Relay ${handleHost(invite?.relayUrl ?: fallbackRelay)} · the short link resolves to a signed payload; the relay never sees your keys.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
         )
@@ -277,12 +413,15 @@ fun AddContactSheet(
 ) {
     var link by rememberSaveable(initialLink) { mutableStateOf(initialLink.orEmpty()) }
     val clipboard = LocalClipboardManager.current
-    val looksValid = link.trim().startsWith("intouch://")
+    val trimmed = link.trim()
+    val looksValid = trimmed.startsWith("intouch://") ||
+        trimmed.startsWith("https://") ||
+        trimmed.startsWith("http://")
 
     SheetShell(onDismiss = onDismiss) {
         SheetTitle(
             title = "Add a contact",
-            subtitle = "Paste the invitation link they sent you. InTouch checks the signature before adding anyone.",
+            subtitle = "Paste the invitation or short link they sent you. InTouch checks the signature before adding anyone.",
             icon = {
                 Surface(
                     color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f),
@@ -303,8 +442,8 @@ fun AddContactSheet(
         OutlinedTextField(
             value = link,
             onValueChange = { link = it },
-            label = { Text("Invitation link") },
-            placeholder = { Text("intouch://contact?…") },
+            label = { Text("Invitation or short link") },
+            placeholder = { Text("https://…/s/Ab3kP9xQ") },
             minLines = 3,
             maxLines = 5,
             shape = RoundedCornerShape(18.dp),
@@ -324,8 +463,8 @@ fun AddContactSheet(
         ) {
             Text(
                 text = when {
-                    link.isBlank() -> "Tip: invitations start with intouch://"
-                    !looksValid -> "This does not look like an InTouch invitation."
+                    link.isBlank() -> "Short links and intouch:// invitations both work."
+                    !looksValid -> "This does not look like an InTouch link."
                     else -> "Signed invitation detected."
                 },
                 style = MaterialTheme.typography.labelSmall,
@@ -352,7 +491,7 @@ fun AddContactSheet(
             text = "Verify and add",
             loading = busy,
             enabled = looksValid,
-            onClick = { onAdd(link.trim()) },
+            onClick = { onAdd(trimmed) },
         )
         Spacer(Modifier.height(8.dp))
         Text(
@@ -428,142 +567,583 @@ fun RelaySheet(
 }
 
 @Composable
+private fun Field(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        singleLine = singleLine,
+        minLines = minLines,
+        shape = RoundedCornerShape(16.dp),
+        textStyle = MaterialTheme.typography.bodyMedium,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+            unfocusedBorderColor = LocalInTouchColors.current.hairline,
+            cursorColor = MaterialTheme.colorScheme.primary,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
 fun ProfileSheet(
     identity: Identity,
+    profile: Profile?,
     relayUrl: String,
     outboxCount: Int,
     messageCount: Int,
     contactCount: Int,
+    busy: Boolean,
+    error: String?,
+    onSave: (Profile, () -> Unit) -> Unit,
+    onPresence: (String) -> Unit,
+    onShare: () -> Unit,
     onRelay: () -> Unit,
     onLock: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val clipboard = LocalClipboardManager.current
+    val current = profile ?: Profile(
+        displayName = identity.displayName,
+        handle = identity.handle,
+        status = "",
+        bio = "",
+        pronouns = "",
+        location = "",
+        website = "",
+        avatar = ProfileAvatarModel(),
+        links = emptyList(),
+        updatedAt = identity.createdAt,
+    )
+    var editing by rememberSaveable { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
+    var avatarError by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+
+    var displayName by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.displayName) }
+    var handle by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.handle) }
+    var status by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.status) }
+    var bio by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.bio) }
+    var pronouns by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.pronouns) }
+    var location by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.location) }
+    var website by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.website) }
+    var avatarMode by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.avatar.mode) }
+    var avatarColor by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.avatar.color) }
+    var avatarPhoto by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.avatar.photo) }
+    var avatarScale by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.avatar.scale) }
+    var avatarOffsetX by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.avatar.offsetX) }
+    var avatarOffsetY by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.avatar.offsetY) }
+    val links = remember(current.updatedAt.toString()) {
+        mutableStateListOf<ProfileLink>().apply { addAll(current.links) }
+    }
+
     LaunchedEffect(copied) {
         if (copied) {
             delay(1600)
             copied = false
         }
     }
-    val colors = LocalInTouchColors.current
+
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val directory = File(context.filesDir, "avatars").apply { mkdirs() }
+            val target = File(directory, "avatar-${UUID.randomUUID()}.img")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            } ?: error("The selected image could not be read.")
+            avatarPhoto = target.absolutePath
+            avatarMode = AvatarMode.Photo
+            avatarError = null
+        }.onFailure { avatarError = it.message }
+    }
+
+    val draftAvatar = ProfileAvatarModel(
+        mode = avatarMode,
+        color = avatarColor,
+        photo = avatarPhoto,
+        scale = avatarScale,
+        offsetX = avatarOffsetX,
+        offsetY = avatarOffsetY,
+        presence = current.avatar.presence,
+    )
 
     SheetShell(onDismiss = onDismiss) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Avatar(name = identity.displayName, id = identity.id, size = 56.dp, ring = true)
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(text = identity.displayName, style = MaterialTheme.typography.titleLarge)
+        if (!editing) {
+            // ---------- Read view ----------
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                Box {
+                    Avatar(
+                        name = current.displayName,
+                        id = identity.id,
+                        size = 104.dp,
+                        ring = true,
+                        profileAvatar = current.avatar,
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(32.dp)
+                            .clickable { editing = true },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.Edit,
+                                contentDescription = "Edit profile",
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
                 Text(
-                    text = identity.handle,
+                    text = current.displayName,
+                    style = MaterialTheme.typography.headlineSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = current.handle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-            Pill(text = "Local vault", tone = agency.oneorigin.intouch.Tone.Success) {
-                Box(
-                    Modifier
-                        .size(7.dp)
-                        .background(colors.success, CircleShape),
+                if (current.status.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = current.status,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                PresencePicker(
+                    selected = current.avatar.presence,
+                    onSelect = onPresence,
                 )
             }
-        }
 
-        Spacer(Modifier.height(20.dp))
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            shape = RoundedCornerShape(20.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                InfoRow("Identity", identity.id)
-                DividerLine()
-                InfoRow("Signing key", identity.signingKey.chunked(4).joinToString(" "), monospace = true)
-                DividerLine()
-                InfoRow("Relay", handleHost(relayUrl))
-                DividerLine()
-                InfoRow(
-                    "Activity",
-                    "$contactCount contacts · $messageCount messages" +
-                        if (outboxCount > 0) " · $outboxCount queued" else "",
-                )
+            Spacer(Modifier.height(18.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = onShare,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Share / QR")
+                }
+                OutlinedButton(
+                    onClick = { editing = true },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Edit profile")
+                }
             }
-        }
 
-        Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            androidx.compose.material3.OutlinedButton(
+            if (current.bio.isNotBlank() || current.location.isNotBlank() ||
+                current.website.isNotBlank() || current.pronouns.isNotBlank()
+            ) {
+                Spacer(Modifier.height(18.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(16.dp)) {
+                        SectionLabel("About")
+                        Spacer(Modifier.height(8.dp))
+                        if (current.bio.isNotBlank()) {
+                            Text(
+                                text = current.bio,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        if (current.pronouns.isNotBlank() || current.location.isNotBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (current.pronouns.isNotBlank()) {
+                                    Pill(text = current.pronouns, tone = agency.oneorigin.intouch.Tone.Info)
+                                }
+                                if (current.location.isNotBlank()) {
+                                    Pill(text = current.location, tone = agency.oneorigin.intouch.Tone.Info)
+                                }
+                            }
+                        }
+                        if (current.website.isNotBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = current.website,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (current.links.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(16.dp)) {
+                        SectionLabel("Links")
+                        Spacer(Modifier.height(4.dp))
+                        current.links.forEach { link ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(link.label, style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        link.url,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    InfoRow("Identity", identity.id)
+                    DividerLine()
+                    InfoRow("Signing key", identity.signingKey.chunked(4).joinToString(" "), monospace = true)
+                    DividerLine()
+                    InfoRow("Relay", handleHost(relayUrl))
+                    DividerLine()
+                    InfoRow(
+                        "Activity",
+                        "$contactCount contacts · $messageCount messages" +
+                            if (outboxCount > 0) " · $outboxCount queued" else "",
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(identity.id))
+                        copied = true
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(InTouchIcons.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (copied) "Copied" else "Copy ID")
+                }
+                OutlinedButton(
+                    onClick = onRelay,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Relay")
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            LockVaultCard(onLock = onLock)
+        } else {
+            // ---------- Edit view ----------
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Edit profile", style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        "Your structured identity",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = { editing = false }) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Cancel editing")
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                Avatar(
+                    name = displayName.ifBlank { current.displayName },
+                    id = identity.id,
+                    size = 96.dp,
+                    ring = true,
+                    profileAvatar = draftAvatar,
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AvatarModeChip("Gradient", avatarMode == AvatarMode.Gradient) {
+                        avatarMode = AvatarMode.Gradient
+                    }
+                    AvatarModeChip("Initials", avatarMode == AvatarMode.Initials) {
+                        avatarMode = AvatarMode.Initials
+                    }
+                    AvatarModeChip("Solid", avatarMode == AvatarMode.Solid) {
+                        avatarMode = AvatarMode.Solid
+                    }
+                    AvatarModeChip("Photo", avatarMode == AvatarMode.Photo) {
+                        if (avatarPhoto == null) {
+                            photoPicker.launch("image/*")
+                        } else {
+                            avatarMode = AvatarMode.Photo
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PROFILE_COLORS.forEach { hex ->
+                        val selected = avatarColor.equals(hex, ignoreCase = true)
+                        Box(
+                            Modifier
+                                .size(if (selected) 30.dp else 26.dp)
+                                .clip(CircleShape)
+                                .background(hexColor(hex))
+                                .then(
+                                    if (selected) {
+                                        Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .clickable { avatarColor = hex },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                TextButton(onClick = { photoPicker.launch("image/*") }) {
+                    Text(if (avatarPhoto == null) "Choose a photo" else "Replace photo")
+                }
+                if (avatarMode == AvatarMode.Photo && avatarPhoto != null) {
+                    SliderRow("Zoom", avatarScale, 1f, 4f) { avatarScale = it }
+                    SliderRow("Horizontal", avatarOffsetX, -1f, 1f) { avatarOffsetX = it }
+                    SliderRow("Vertical", avatarOffsetY, -1f, 1f) { avatarOffsetY = it }
+                }
+                InlineError(avatarError)
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Field(displayName, { displayName = it }, "Display name")
+            Spacer(Modifier.height(10.dp))
+            Field(handle, { handle = it }, "Handle")
+            Spacer(Modifier.height(10.dp))
+            Field(status, { status = it }, "Status")
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.weight(1f)) {
+                    Field(pronouns, { pronouns = it }, "Pronouns")
+                }
+                Box(Modifier.weight(1f)) {
+                    Field(location, { location = it }, "Location")
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Field(website, { website = it }, "Website")
+            Spacer(Modifier.height(10.dp))
+            Field(bio, { bio = it }, "Bio", singleLine = false, minLines = 3)
+
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Links", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                TextButton(
+                    onClick = {
+                        if (links.size < 8) links.add(ProfileLink("", ""))
+                    },
+                    enabled = links.size < 8,
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Add")
+                }
+            }
+            links.forEachIndexed { index, link ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Field(link.label, { links[index] = link.copy(label = it) }, "Label")
+                        Spacer(Modifier.height(6.dp))
+                        Field(link.url, { links[index] = link.copy(url = it) }, "URL")
+                    }
+                    IconButton(onClick = { links.removeAt(index) }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Remove link", modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+
+            InlineError(error)
+            Spacer(Modifier.height(16.dp))
+            Button(
                 onClick = {
-                    clipboard.setText(AnnotatedString(identity.id))
-                    copied = true
+                    val updated = current.copy(
+                        displayName = displayName.trim(),
+                        handle = handle.trim(),
+                        status = status.trim(),
+                        bio = bio.trim(),
+                        pronouns = pronouns.trim(),
+                        location = location.trim(),
+                        website = website.trim(),
+                        avatar = draftAvatar,
+                        links = links
+                            .filter { it.label.isNotBlank() && it.url.isNotBlank() }
+                            .map { ProfileLink(it.label.trim(), it.url.trim()) },
+                    )
+                    onSave(updated) { editing = false }
                 },
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.weight(1f),
+                enabled = !busy && displayName.isNotBlank() && handle.isNotBlank(),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp),
             ) {
-                Icon(InTouchIcons.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(if (copied) "Copied" else "Copy ID")
+                if (busy) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                }
+                Text(if (busy) "Saving…" else "Save profile", fontWeight = FontWeight.SemiBold)
             }
-            androidx.compose.material3.OutlinedButton(
-                onClick = onRelay,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Relay")
+            TextButton(onClick = { editing = false }, modifier = Modifier.fillMaxWidth()) {
+                Text("Cancel")
             }
         }
+    }
+}
 
-        Spacer(Modifier.height(18.dp))
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-                            MaterialTheme.colorScheme.surfaceContainer,
-                        ),
-                    ),
-                    RoundedCornerShape(18.dp),
-                ),
-        ) {
-            Column(Modifier.padding(16.dp)) {
-                Text(
-                    text = "Held on this device",
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Your vault is encrypted with a key derived from your passphrase (Argon2id) and stored in SQLCipher. InTouch has no servers of its own and no account to recover.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+@Composable
+private fun PresencePicker(selected: String, onSelect: (String) -> Unit) {
+    val presets = listOf("active" to "Active", "focus" to "Focus", "away" to "Away", "offline" to "Offline")
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        presets.forEach { (value, label) ->
+            FilterChip(
+                selected = selected == value,
+                onClick = { onSelect(value) },
+                label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+            )
         }
+    }
+}
 
-        Spacer(Modifier.height(18.dp))
-        androidx.compose.material3.Button(
-            onClick = onLock,
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp),
-        ) {
-            Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(10.dp))
-            Text("Lock vault", fontWeight = FontWeight.SemiBold)
-        }
-        Spacer(Modifier.height(10.dp))
+@Composable
+private fun AvatarModeChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+    )
+}
+
+@Composable
+private fun SliderRow(
+    label: String,
+    value: Float,
+    from: Float,
+    to: Float,
+    onChange: (Float) -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Text(
-            text = "InTouch v${BuildConfig.VERSION_NAME.removeSuffix("-debug")} · local-first",
+            label,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.width(76.dp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            valueRange = from..to,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun LockVaultCard(onLock: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                        MaterialTheme.colorScheme.surfaceContainer,
+                    ),
+                ),
+                RoundedCornerShape(18.dp),
+            ),
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Text(
+                text = "Held on this device",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Your vault is encrypted with a key derived from your passphrase (Argon2id) and stored in SQLCipher. InTouch has no servers of its own and no account to recover.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(14.dp))
+            Button(
+                onClick = onLock,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+            ) {
+                Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("Lock vault", fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "InTouch v${BuildConfig.VERSION_NAME.removeSuffix("-debug")} · local-first",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            )
+        }
     }
 }
 
@@ -632,7 +1212,7 @@ fun ContactSheet(
         )
 
         Spacer(Modifier.height(16.dp))
-        androidx.compose.material3.OutlinedButton(
+        OutlinedButton(
             onClick = {
                 onCopyId()
                 copied = true

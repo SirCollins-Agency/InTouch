@@ -2,6 +2,71 @@
 
 All notable changes to InTouch are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic versioning for releases, with blueprint-aligned product milestones (v0.01, v0.02, …).
 
+## [0.2.0] — 2026-12-11
+
+Product milestone: **InTouch v0.2 — Spaces & Presence**.
+
+### Added
+
+- **Lime Signal design system** — lime (`#C8FF4D`) is now the primary colour, with
+  iris, mint and amber support tones, green-tinted surfaces, lime rings on avatars
+  and lime outgoing message bubbles. The launcher, download page and app chrome
+  follow the same palette.
+- **Structured profiles** — display name, handle, status, presence (`active`,
+  `focus`, `away`, `offline`), pronouns, location, bio and ordered links, stored in
+  the encrypted vault and rendered as a layered profile card rather than a form.
+- **Avatar studio** — initials, solid or gradient modes plus a real photo avatars
+  with in-app zoom/pan framing. Photos are copied into app-private storage; no
+  external image loader, no network fetch.
+- **Short links and QR invitations** — compact `intouch://i/` capabilities, relay
+  hosted `/s/{code}` short links (`POST /v1/shorten`, `GET /v1/s/{code}`), a
+  `/s/{code}` landing page that deep-links into the app, and QR matrices rendered
+  from the Rust core (`qrcode` crate) instead of a web renderer.
+- **Contact and Space link resolution** — `intouch://`, `http(s)://` and short
+  links opened from a browser, share sheet or clipboard resolve to the signed
+  payload before routing: Space invitations open the join flow, everything else
+  opens Add Contact.
+- **Spaces (Ring 2)** — community, agency and platform Spaces with owner/admin/
+  moderator/member/guest roles, text, announcement and stage channels, channel
+  topics, announcements, events, resources, explicit boundaries and signed,
+  expiring Space invitations.
+- **Space conversation** — per-channel threads persisted in the vault, sealed to
+  every member as ordinary signed envelopes (`application/intouch-space+json`),
+  with offline queueing and the same sync path as direct messages.
+- **Optional NATS event stream** — the relay publishes accepted-envelope
+  identifiers and timestamps to NATS over the native text protocol when
+  `INTOUCH_RELAY_NATS_URL` is set. It is best-effort, dependency-free and contains
+  no plaintext, keys, handles or message bodies.
+- **Relay hardening** — short-link codes are opaque and expiring, the landing page
+  performs no message handling, and Space membership is never published.
+- Parser and JNI surface expanded for profiles, QR, short links, Space views,
+  messages and Space actions; bootstrap now returns the profile and Space list.
+
+### Changed
+
+- Android version `0.2.0` (versionCode 2), release workflow derives the APK name
+  from Gradle and resolves release notes by tag.
+- A home Space rail, Space screen, create/join sheets, presence picker, invite
+  sheet and profile editor replace the earlier flat profile sheet.
+- README, download page, distribution guide and release notes describe v0.2.
+
+### Security
+
+- Avatars and profile data never leave the device unless the user shares them.
+- Short links resolve through the relay but only reveal a signed capability, not
+  the Space or the contact behind it.
+- Space traffic is indistinguishable from direct traffic to the relay: same
+  envelope format, same mailbox rules, same signed fetch/ack.
+
+### Known limitations
+
+- Stage channels are modelled and can be created, but live voice/video is not yet
+  implemented.
+- No direct peer-to-peer transport, MLS/double-ratchet forward secrecy, media
+  messages, multi-device sync or iOS client yet.
+- Relay metadata (sender, recipient, timing, size) remains visible to the
+  operator; NATS events carry identifiers only and are opt-in.
+
 ## [0.1.0] — 2026-12-11
 
 Product milestone: **InTouch v0.01 — Foundation**.

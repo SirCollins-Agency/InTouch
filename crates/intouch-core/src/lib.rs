@@ -10,7 +10,10 @@ pub mod envelope;
 pub mod error;
 pub mod identity;
 pub mod invite;
+pub mod profile;
+pub mod qr;
 pub mod relay_client;
+pub mod space;
 pub mod store;
 pub mod workflow;
 
@@ -19,9 +22,17 @@ pub use envelope::Envelope;
 pub use error::{Error, Result};
 pub use identity::{Identity, IdentityId, PublicIdentity};
 pub use invite::{Contact, Invite};
-pub use relay_client::RelayClient;
-pub use store::{MessageDirection, OutboxItem, StoredMessage, Vault};
-pub use workflow::{SendOutcome, SyncReport, send_message, sync_vault};
+pub use profile::{Avatar, AvatarMode, Profile, ProfileLink};
+pub use qr::QrMatrix;
+pub use relay_client::{RelayClient, ShortLink};
+pub use space::{
+    Channel, ChannelKind, JoinPolicy, Permission, Space, SpaceInvite, SpaceKind, SpaceMember,
+    SpaceMessage, SpaceMessageRecord, SpaceRole, SpaceSummary, SpaceView, SpaceVisibility,
+};
+pub use store::{IngestOutcome, MessageDirection, OutboxItem, StoredMessage, Vault};
+pub use workflow::{
+    SendOutcome, SpaceSendOutcome, SyncReport, send_message, send_space_message, sync_vault,
+};
 
 /// Human-readable product version used in protocol metadata and the UI.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -65,6 +65,9 @@ fun HomeScreen(
     onSync: () -> Unit,
     onProfile: () -> Unit,
     onRelay: () -> Unit,
+    onCreateSpace: () -> Unit,
+    onJoinSpace: () -> Unit,
+    onOpenSpace: (String) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(false) }
@@ -111,6 +114,15 @@ fun HomeScreen(
                     onProfile = onProfile,
                     onSync = onSync,
                     onAddContact = onAddContact,
+                )
+            }
+
+            item {
+                SpacesSection(
+                    spaces = state.spaces,
+                    onCreate = onCreateSpace,
+                    onJoin = onJoinSpace,
+                    onOpen = onOpenSpace,
                 )
             }
 
@@ -219,6 +231,7 @@ private fun HomeHeader(
     onAddContact: () -> Unit,
 ) {
     val identity = state.identity ?: return
+    val profile = state.profile
     Column(
         Modifier
             .fillMaxWidth()
@@ -233,28 +246,31 @@ private fun HomeHeader(
         ) {
             Box(Modifier.clip(CircleShape).clickable(onClick = onProfile)) {
                 Avatar(
-                    name = identity.displayName,
+                    name = profile?.displayName ?: identity.displayName,
                     id = identity.id,
                     size = 44.dp,
                     ring = true,
+                    profileAvatar = profile?.avatar,
                 )
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = identity.handle,
+                    text = profile?.displayName?.takeIf { it.isNotBlank() } ?: identity.handle,
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = when {
+                    text = profile?.status?.takeIf { it.isNotBlank() } ?: when {
                         state.syncing -> "Checking for messages…"
                         state.outboxCount > 0 -> "${state.outboxCount} message${if (state.outboxCount == 1) "" else "s"} waiting to send"
-                        else -> "End-to-end encrypted"
+                        else -> identity.handle
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             IconButton(onClick = onToggleSearch) {
@@ -555,6 +571,151 @@ private fun RelayCard(
                 )
                 GhostButton("Sync", onClick = onSync)
                 GhostButton("Change", onClick = onRelay)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpacesSection(
+    spaces: List<agency.oneorigin.intouch.SpaceSummary>,
+    onCreate: () -> Unit,
+    onJoin: () -> Unit,
+    onOpen: (String) -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 4.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 24.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Spaces",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f),
+            )
+            androidx.compose.material3.TextButton(onClick = onCreate) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Create", style = MaterialTheme.typography.labelMedium)
+            }
+            androidx.compose.material3.TextButton(onClick = onJoin) {
+                Text("Join", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+
+        if (spaces.isEmpty()) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+            ) {
+                Box(
+                    Modifier.background(
+                        Brush.linearGradient(
+                            listOf(
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                MaterialTheme.colorScheme.surfaceContainerLow,
+                            ),
+                        ),
+                    ),
+                ) {
+                    Row(
+                        Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                            shape = CircleShape,
+                        ) {
+                            Icon(
+                                InTouchIcons.Shield,
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .padding(10.dp)
+                                    .size(20.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("A room of your own", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Communities, agencies and platforms with roles, channels and real-time conversation.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            androidx.compose.foundation.lazy.LazyRow(
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(spaces, key = { it.id }) { space ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(22.dp),
+                        modifier = Modifier
+                            .width(198.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .clickable { onOpen(space.id) },
+                    ) {
+                        Box(
+                            Modifier.background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        hexColor(space.color).copy(alpha = 0.22f),
+                                        MaterialTheme.colorScheme.surfaceContainerLow,
+                                    ),
+                                ),
+                            ),
+                        ) {
+                            Column(Modifier.padding(14.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    SpaceAvatar(name = space.name, color = space.color, size = 38.dp)
+                                    Spacer(Modifier.weight(1f))
+                                    Pill(
+                                        text = space.role.replaceFirstChar { it.uppercase() },
+                                        tone = if (space.role == "owner") {
+                                            agency.oneorigin.intouch.Tone.Success
+                                        } else {
+                                            agency.oneorigin.intouch.Tone.Info
+                                        },
+                                    )
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    text = space.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = space.kind.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = "${space.memberCount} member${if (space.memberCount == 1) "" else "s"} · " +
+                                        "${space.channelCount} channel${if (space.channelCount == 1) "" else "s"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

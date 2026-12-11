@@ -25,20 +25,31 @@ data class AppState(
     val phase: Phase = Phase.Locked,
     val hasVault: Boolean = false,
     val identity: Identity? = null,
+    val profile: Profile? = null,
     val contacts: List<Contact> = emptyList(),
     val messages: List<Message> = emptyList(),
+    val spaces: List<SpaceSummary> = emptyList(),
     val relayUrl: String = "",
     val outboxCount: Int = 0,
     val activePeerId: String? = null,
+    val activeSpace: SpaceView? = null,
+    val activeChannelId: String? = null,
+    val spaceMessages: List<SpaceMessage> = emptyList(),
+    val spaceLoading: Boolean = false,
     val busy: Boolean = false,
     val syncing: Boolean = false,
     val lastSynced: Instant? = null,
-    val invite: InviteInfo? = null,
+    val inviteCard: InviteCard? = null,
     val inviteLoading: Boolean = false,
+    val spaceInvite: InviteCard? = null,
+    val spaceInviteLoading: Boolean = false,
     val banner: Banner? = null,
 ) {
     val activeContact: Contact?
         get() = contacts.firstOrNull { it.id == activePeerId }
+
+    val activeChannel: Channel?
+        get() = activeSpace?.channel(activeChannelId ?: "")
 }
 
 class InTouchViewModel(application: Application) : AndroidViewModel(application) {
@@ -114,11 +125,17 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
                 it.copy(
                     phase = Phase.Locked,
                     identity = null,
+                    profile = null,
                     contacts = emptyList(),
                     messages = emptyList(),
+                    spaces = emptyList(),
                     activePeerId = null,
+                    activeSpace = null,
+                    activeChannelId = null,
+                    spaceMessages = emptyList(),
                     outboxCount = 0,
-                    invite = null,
+                    inviteCard = null,
+                    spaceInvite = null,
                     lastSynced = null,
                 )
             }
@@ -183,6 +200,7 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
                     val duplicates = data.optInt("duplicates")
                     val errors = data.optJSONArray("errors").toStringList()
                     refreshNow()
+                    refreshActiveSpace()
                     _state.update {
                         it.copy(syncing = false, lastSynced = Instant.now())
                     }
@@ -220,18 +238,29 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /**
+     * Resolve a short link to its signed payload so the app can route it to
+     * either a contact invitation or a Space invitation.
+     */
+    fun resolveLink(link: String, onResult: (String) -> Unit) {
+        val trimmed = link.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            runCatching {
+                api.call("resolve_link") { put("link", trimmed) }
+            }.onSuccess { data -> onResult(data.optString("uri", trimmed)) }
+                .onFailure { onResult(trimmed) }
+        }
+    }
+
     fun openInvite() {
         if (_state.value.inviteLoading) return
         _state.update { it.copy(inviteLoading = true) }
         viewModelScope.launch {
             runCatching { api.call("invite") }
                 .onSuccess { data ->
-                    val invite = InviteInfo(
-                        uri = data.getString("uri"),
-                        relayUrl = data.getString("relay_url"),
-                        expiresAt = parseInstant(data.optString("expires_at")),
-                    )
-                    _state.update { it.copy(inviteLoading = false, invite = invite) }
+                    val card = data.toInviteCard()
+                    _state.update { it.copy(inviteLoading = false, inviteCard = card) }
                 }
                 .onFailure {
                     _state.update { state -> state.copy(inviteLoading = false) }
@@ -241,7 +270,246 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun dismissInvite() {
-        _state.update { it.copy(invite = null) }
+        _state.update { it.copy(inviteCard = null) }
+    }
+
+    fun saveProfile(profile: Profile, onSaved: () -> Unit = {}) {
+        if (_state.value.busy) return
+        _state.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            runCatching {
+                api.call("update_profile") { put("profile", profile.toJson()) }
+            }.onSuccess { data ->
+                val saved = data.toProfile()
+                _state.update { state ->
+                    state.copy(
+                        busy = false,
+                        profile = saved,
+                        identity = state.identity?.copy(
+                            handle = saved.handle,
+                            displayName = saved.displayName,
+                        ),
+                    )
+                }
+                onSaved()
+                banner("Profile updated.", Tone.Success)
+            }.onFailure { fail(it) }
+        }
+    }
+
+    fun setPresence(presence: String) {
+        viewModelScope.launch {
+            runCatching {
+                api.call("set_presence") { put("presence", presence) }
+            }.onSuccess { data ->
+                val value = data.optString("presence", presence)
+                _state.update { state ->
+                    state.copy(
+                        profile = state.profile?.let {
+                            it.copy(avatar = it.avatar.copy(presence = value))
+                        },
+                    )
+                }
+            }.onFailure { fail(it) }
+        }
+    }
+
+    fun openSpace(spaceId: String) {
+        _state.update { it.copy(spaceLoading = true) }
+        viewModelScope.launch {
+            runCatching {
+                api.call("space") { put("space_id", spaceId) }
+            }.onSuccess { data ->
+                val view = data.toSpaceView()
+                val channelId = _state.value.activeChannelId
+                    ?.takeIf { id -> view.channels.any { it.id == id } }
+                    ?: view.channels.firstOrNull { it.kind == ChannelKind.Text }?.id
+                    ?: view.channels.firstOrNull()?.id
+                _state.update {
+                    it.copy(
+                        spaceLoading = false,
+                        activeSpace = view,
+                        activeChannelId = channelId,
+                        spaceMessages = if (channelId == null) {
+                            emptyList()
+                        } else {
+                            it.spaceMessages
+                        },
+                    )
+                }
+                channelId?.let { loadSpaceMessages(spaceId, it) }
+            }.onFailure {
+                _state.update { state -> state.copy(spaceLoading = false) }
+                fail(it)
+            }
+        }
+    }
+
+    fun closeSpace() {
+        _state.update {
+            it.copy(
+                activeSpace = null,
+                activeChannelId = null,
+                spaceMessages = emptyList(),
+            )
+        }
+    }
+
+    fun selectChannel(channelId: String) {
+        val space = _state.value.activeSpace ?: return
+        _state.update { it.copy(activeChannelId = channelId, spaceMessages = emptyList()) }
+        loadSpaceMessages(space.id, channelId)
+    }
+
+    private fun loadSpaceMessages(spaceId: String, channelId: String) {
+        viewModelScope.launch {
+            runCatching {
+                api.call("space_messages") {
+                    put("space_id", spaceId)
+                    put("channel_id", channelId)
+                    put("limit", 300)
+                }
+            }.onSuccess { data ->
+                if (_state.value.activeSpace?.id != spaceId ||
+                    _state.value.activeChannelId != channelId
+                ) {
+                    return@onSuccess
+                }
+                val messages = data.optJSONArray("messages").toSpaceMessageList()
+                _state.update { it.copy(spaceMessages = messages) }
+            }.onFailure { fail(it) }
+        }
+    }
+
+    fun sendSpace(body: String, onSent: () -> Unit) {
+        val trimmed = body.trim()
+        val space = _state.value.activeSpace ?: return
+        val channel = _state.value.activeChannelId ?: return
+        if (trimmed.isEmpty() || _state.value.busy) return
+        _state.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            runCatching {
+                api.call("space_send") {
+                    put("space_id", space.id)
+                    put("channel_id", channel)
+                    put("body", trimmed)
+                }
+            }.onSuccess { data ->
+                onSent()
+                val delivered = data.optInt("delivered")
+                val queued = data.optInt("queued")
+                val errors = data.optJSONArray("errors").toStringList()
+                loadSpaceMessages(space.id, channel)
+                _state.update { it.copy(busy = false) }
+                if (queued > 0) {
+                    banner(
+                        "Sealed to $delivered · $queued queued for later." +
+                            if (errors.isNotEmpty()) " ${errors.first()}" else "",
+                        Tone.Info,
+                    )
+                } else {
+                    banner("Delivered to $delivered member${if (delivered == 1) "" else "s"}.", Tone.Success)
+                }
+            }.onFailure { fail(it) }
+        }
+    }
+
+    fun createSpace(
+        kind: SpaceKind,
+        name: String,
+        handle: String,
+        description: String,
+        color: String,
+        onCreated: (String) -> Unit,
+    ) {
+        if (_state.value.busy) return
+        _state.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            runCatching {
+                api.call("space_create") {
+                    put("kind", kind.wire)
+                    put("name", name.trim())
+                    put("handle", handle.trim())
+                    put("description", description.trim())
+                    put("color", color)
+                }
+            }.onSuccess { data ->
+                val view = data.toSpaceView()
+                refreshNow()
+                _state.update { it.copy(busy = false, activeSpace = view) }
+                onCreated(view.id)
+                banner("${view.name} is ready.", Tone.Success)
+            }.onFailure { fail(it) }
+        }
+    }
+
+    fun joinSpace(link: String, onJoined: () -> Unit = {}) {
+        val trimmed = link.trim()
+        if (trimmed.isEmpty() || _state.value.busy) return
+        _state.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            runCatching {
+                api.call("space_join") { put("link", trimmed) }
+            }.onSuccess { data ->
+                val view = data.toSpaceView()
+                refreshNow()
+                _state.update { it.copy(busy = false, activeSpace = view) }
+                onJoined()
+                banner("You joined ${view.name}.", Tone.Success)
+            }.onFailure { fail(it) }
+        }
+    }
+
+    fun openSpaceInvite(spaceId: String) {
+        if (_state.value.spaceInviteLoading) return
+        _state.update { it.copy(spaceInviteLoading = true) }
+        viewModelScope.launch {
+            runCatching {
+                api.call("space_invite") { put("space_id", spaceId) }
+            }.onSuccess { data ->
+                val card = data.toInviteCard()
+                _state.update { it.copy(spaceInviteLoading = false, spaceInvite = card) }
+            }.onFailure {
+                _state.update { state -> state.copy(spaceInviteLoading = false) }
+                fail(it)
+            }
+        }
+    }
+
+    fun dismissSpaceInvite() {
+        _state.update { it.copy(spaceInvite = null) }
+    }
+
+    fun spaceAction(
+        op: String,
+        payload: org.json.JSONObject.() -> Unit,
+        onSuccess: () -> Unit = {},
+    ) {
+        if (_state.value.busy) return
+        _state.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            runCatching { api.call(op, payload) }
+                .onSuccess {
+                    _state.update { it.copy(busy = false) }
+                    onSuccess()
+                    _state.value.activeSpace?.id?.let(::openSpace)
+                }
+                .onFailure { fail(it) }
+        }
+    }
+
+    fun leaveSpace(onLeft: () -> Unit = {}) {
+        val space = _state.value.activeSpace ?: return
+        viewModelScope.launch {
+            runCatching {
+                api.call("space_leave") { put("space_id", space.id) }
+            }.onSuccess {
+                closeSpace()
+                refreshNow()
+                onLeft()
+                banner("You left ${space.name}.", Tone.Info)
+            }.onFailure { fail(it) }
+        }
     }
 
     fun setRelay(url: String, onSuccess: () -> Unit = {}) {
@@ -285,11 +553,14 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
     private fun applyBootstrap(data: org.json.JSONObject) {
         val contacts = data.optJSONArray("contacts").toContactList()
         val messages = data.optJSONArray("messages").toMessageList()
+        val spaces = data.optJSONArray("spaces").toSpaceSummaryList()
         _state.update {
             it.copy(
                 identity = data.optJSONObject("identity")?.toIdentity(),
+                profile = data.optJSONObject("profile")?.toProfile(),
                 contacts = contacts,
                 messages = messages,
+                spaces = spaces,
                 relayUrl = data.optString("relay_url"),
                 outboxCount = data.optInt("outbox_count"),
                 activePeerId = it.activePeerId?.takeIf { id -> contacts.any { c -> c.id == id } },
@@ -302,8 +573,28 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
             .onSuccess { data -> applyBootstrap(data) }
     }
 
+    private fun refreshActiveSpace() {
+        val space = _state.value.activeSpace ?: return
+        val channel = _state.value.activeChannelId
+        viewModelScope.launch {
+            runCatching { api.call("space") { put("space_id", space.id) } }
+                .onSuccess { data ->
+                    _state.update { it.copy(activeSpace = data.toSpaceView()) }
+                }
+            if (channel != null) loadSpaceMessages(space.id, channel)
+        }
+    }
+
     private fun fail(error: Throwable) {
-        _state.update { it.copy(busy = false, syncing = false, inviteLoading = false) }
+        _state.update {
+            it.copy(
+                busy = false,
+                syncing = false,
+                inviteLoading = false,
+                spaceLoading = false,
+                spaceInviteLoading = false,
+            )
+        }
         banner(error.message ?: "Something went wrong.", Tone.Error)
     }
 
@@ -328,6 +619,24 @@ private fun JSONArray?.toMessageList(): List<Message> {
     return buildList {
         for (index in 0 until length()) {
             optJSONObject(index)?.let { add(it.toMessage()) }
+        }
+    }
+}
+
+private fun JSONArray?.toSpaceSummaryList(): List<SpaceSummary> {
+    if (this == null) return emptyList()
+    return buildList {
+        for (index in 0 until length()) {
+            optJSONObject(index)?.let { add(it.toSpaceSummary()) }
+        }
+    }
+}
+
+private fun JSONArray?.toSpaceMessageList(): List<SpaceMessage> {
+    if (this == null) return emptyList()
+    return buildList {
+        for (index in 0 until length()) {
+            optJSONObject(index)?.let { add(it.toSpaceMessage()) }
         }
     }
 }

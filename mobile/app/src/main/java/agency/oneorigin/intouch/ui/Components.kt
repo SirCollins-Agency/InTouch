@@ -1,5 +1,6 @@
 package agency.oneorigin.intouch.ui
 
+import android.graphics.BitmapFactory
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
@@ -12,6 +13,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -50,7 +52,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -61,6 +66,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import agency.oneorigin.intouch.Avatar
+import agency.oneorigin.intouch.AvatarMode
 import agency.oneorigin.intouch.Banner
 import agency.oneorigin.intouch.Tone
 import agency.oneorigin.intouch.initialsOf
@@ -86,8 +93,12 @@ fun rememberReduceMotion(): Boolean {
 }
 
 /**
- * Avatar with a deterministic gradient derived from the identity id, so the
- * same person always looks the same without uploading a photo.
+ * Avatar with an optional structured profile.
+ *
+ * Without a profile it falls back to a deterministic gradient derived from the
+ * identity id, so the same person always looks the same without uploading a
+ * photo. With a profile it can render a photo (with non-destructive zoom/pan),
+ * a flat initials chip, a solid colour, a chosen accent and a presence dot.
  */
 @Composable
 fun Avatar(
@@ -96,6 +107,7 @@ fun Avatar(
     size: Dp = 48.dp,
     ring: Boolean = false,
     modifier: Modifier = Modifier,
+    profileAvatar: Avatar? = null,
 ) {
     val palette = LocalInTouchColors.current.avatarPalette
     val seed = (id.hashCode() and Int.MAX_VALUE)
@@ -104,15 +116,33 @@ fun Avatar(
     val end = palette[(startIndex + 1 + (seed / 7) % (palette.size - 1)) % palette.size]
     val initials = initialsOf(name)
     val fontSize = with(LocalDensity.current) { (size.value * 0.34f).sp }
+    val accent = profileAvatar?.color?.let(::hexColor)
+    val mode = profileAvatar?.mode ?: AvatarMode.Gradient
+    val photo = profileAvatar?.photo?.takeIf { mode == AvatarMode.Photo }
+    val bitmap = remember(photo) {
+        photo?.let { runCatching { BitmapFactory.decodeFile(it) }.getOrNull() }
+    }
 
     Box(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(Brush.linearGradient(listOf(start, end)))
+            .then(
+                if (bitmap != null) {
+                    Modifier
+                } else {
+                    Modifier.background(
+                        when (mode) {
+                            AvatarMode.Solid, AvatarMode.Initials ->
+                                Brush.linearGradient(listOf(accent ?: start, accent ?: start))
+                            else -> Brush.linearGradient(listOf(start, end))
+                        },
+                    )
+                },
+            )
             .then(
                 if (ring) {
-                    Modifier.border(1.5.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                    Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape)
                 } else {
                     Modifier
                 },
@@ -120,15 +150,101 @@ fun Avatar(
             .semantics { contentDescription = "$name avatar" },
         contentAlignment = Alignment.Center,
     ) {
+        if (bitmap != null) {
+            val scale = profileAvatar?.scale?.coerceIn(1f, 4f) ?: 1f
+            val shift = with(LocalDensity.current) { size.toPx() }
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = "$name photo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = (profileAvatar?.offsetX ?: 0f) * shift * 0.5f
+                        translationY = (profileAvatar?.offsetY ?: 0f) * shift * 0.5f
+                    },
+            )
+        } else if (mode != AvatarMode.Solid) {
+            Text(
+                text = initials,
+                color = if (mode == AvatarMode.Initials || mode == AvatarMode.Solid) {
+                    Color(0xFF12180A)
+                } else {
+                    Color.White
+                },
+                fontSize = fontSize,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.5.sp,
+            )
+        }
+        val presence = profileAvatar?.presence
+        if (!presence.isNullOrBlank() && presence != "offline" && size >= 34.dp) {
+            val colors = LocalInTouchColors.current
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(size * 0.24f)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(size * 0.035f)
+                    .clip(CircleShape)
+                    .background(
+                        when (presence) {
+                            "away" -> colors.presenceAway
+                            "focus" -> colors.presenceFocus
+                            else -> colors.presenceActive
+                        },
+                    ),
+            )
+        }
+    }
+}
+
+/** Parse `#RRGGBB` into a Compose colour, falling back to lime. */
+fun hexColor(value: String): Color = runCatching {
+    Color(android.graphics.Color.parseColor(value))
+}.getOrDefault(Color(0xFFC8FF4D))
+
+/** A rounded-square badge for a Space, using its own colour. */
+@Composable
+fun SpaceAvatar(
+    name: String,
+    color: String,
+    size: Dp = 44.dp,
+    modifier: Modifier = Modifier,
+) {
+    val accent = hexColor(color)
+    val initials = initialsOf(name)
+    val fontSize = with(LocalDensity.current) { (size.value * 0.30f).sp }
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(size * 0.30f))
+            .background(
+                Brush.linearGradient(
+                    listOf(accent, LerpToSurface(accent)),
+                ),
+            )
+            .semantics { contentDescription = "$name space" },
+        contentAlignment = Alignment.Center,
+    ) {
         Text(
             text = initials,
-            color = Color.White,
+            color = Color(0xFF12180A),
             fontSize = fontSize,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.5.sp,
+            fontWeight = FontWeight.Bold,
         )
     }
 }
+
+private fun LerpToSurface(color: Color): Color = Color(
+    red = color.red * 0.55f,
+    green = color.green * 0.55f,
+    blue = color.blue * 0.55f,
+    alpha = 1f,
+)
 
 @Composable
 fun VerifiedBadge(modifier: Modifier = Modifier, size: Dp = 16.dp) {

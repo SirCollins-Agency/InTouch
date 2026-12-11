@@ -31,6 +31,14 @@ struct Args {
     /// Maximum queued envelopes per recipient.
     #[arg(long, env = "INTOUCH_RELAY_MAX_ENVELOPES", default_value_t = 10_000)]
     max_envelopes: i64,
+
+    /// Optional NATS URL for real-time event fan-out (e.g. nats://127.0.0.1:4222).
+    #[arg(long, env = "INTOUCH_RELAY_NATS_URL")]
+    nats_url: Option<String>,
+
+    /// Public origin used when minting short links (e.g. https://relay.example).
+    #[arg(long, env = "INTOUCH_RELAY_PUBLIC_URL")]
+    public_url: Option<String>,
 }
 
 #[tokio::main]
@@ -47,6 +55,8 @@ async fn main() -> anyhow::Result<()> {
         database_path: args.db.to_string_lossy().to_string(),
         max_envelope_bytes: args.max_envelope_bytes,
         max_envelopes_per_recipient: args.max_envelopes,
+        nats_url: args.nats_url,
+        public_url: args.public_url,
     })?;
 
     tracing::info!(

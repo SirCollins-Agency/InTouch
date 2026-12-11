@@ -135,12 +135,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
+          VERSION=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' mobile/app/build.gradle.kts | head -n1)
           if [ "${INTOUCH_VARIANT:-debug}" = "release" ]; then
             SOURCE=mobile/app/build/outputs/apk/release/app-release.apk
-            NAME=InTouch-v0.1.0-android.apk
+            NAME="InTouch-v${VERSION}-android.apk"
           else
             SOURCE=mobile/app/build/outputs/apk/debug/app-debug.apk
-            NAME=InTouch-v0.1.0-android-debug.apk
+            NAME="InTouch-v${VERSION}-android-debug.apk"
           fi
           cp "$SOURCE" "dist/$NAME"
           cd dist
@@ -181,10 +182,19 @@ jobs:
           merge-multiple: true
       - name: List release files
         run: find dist -maxdepth 1 -type f -printf '%f\n' | sort
+      - name: Resolve release notes
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME:-v0.1.0}"
+          if [ -f "docs/releases/${TAG}.md" ]; then
+            echo "RELEASE_BODY=docs/releases/${TAG}.md" >> "$GITHUB_ENV"
+          else
+            echo "RELEASE_BODY=docs/releases/$(ls docs/releases | sort | tail -n1)" >> "$GITHUB_ENV"
+          fi
       - uses: softprops/action-gh-release@v2
         with:
-          name: InTouch v0.01
-          body_path: docs/releases/v0.1.0.md
+          name: InTouch ${{ github.ref_name }}
+          body_path: ${{ env.RELEASE_BODY }}
           files: dist/*
           generate_release_notes: true
           fail_on_unmatched_files: true

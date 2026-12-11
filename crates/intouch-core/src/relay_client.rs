@@ -151,6 +151,23 @@ struct FetchResponse {
     envelopes: Vec<Envelope>,
 }
 
+/// A shortened, expiring link stored by a relay.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ShortLink {
+    pub code: String,
+    pub kind: String,
+    pub payload: String,
+    pub url: String,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Serialize)]
+struct ShortenRequest<'a> {
+    kind: &'a str,
+    payload: &'a str,
+    expires_at: chrono::DateTime<chrono::Utc>,
+}
+
 #[derive(Clone, Debug)]
 pub struct RelayClient {
     http: reqwest::Client,
@@ -243,6 +260,79 @@ impl RelayClient {
             .await?;
         handle_response(response).await?;
         Ok(())
+    }
+
+    /// Ask the relay to store an invitation behind a short code.
+    pub async fn shorten(
+        &self,
+        kind: &str,
+        payload: &str,
+        expires_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<ShortLink> {
+        let request = ShortenRequest {
+            kind,
+            payload,
+            expires_at,
+        };
+        let response = self
+            .http
+            .post(self.endpoint("/v1/shorten"))
+            .json(&request)
+            .send()
+            .await?;
+        handle_response(response)
+            .await?
+            .json()
+            .await
+            .map_err(Error::from)
+    }
+
+    /// Resolve a short link (or bare code) back to its signed payload.
+    pub async fn resolve_short(&self, link: &str) -> Result<ShortLink> {
+        let link = link.trim();
+        let code = if link.starts_with("http://") || link.starts_with("https://") {
+            // Resolve against the host in the link so a shared link works even
+            // when the local relay setting points somewhere else.
+            let url = Url::parse(link)?;
+            let code = url
+                .path_segments()
+                .and_then(|mut segments| segments.next_back())
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| Error::Relay("short link has no code".into()))?
+                .to_string();
+            let origin = format!(
+                "{}://{}",
+                url.scheme(),
+                url.host_str()
+                    .ok_or_else(|| Error::Relay("short link has no host".into()))?
+            );
+            let client = Self::new(&origin)?;
+            return client.fetch_short(&code).await;
+        } else if let Some(rest) = link.strip_prefix("intouch://s/") {
+            rest.split(['?', '#'])
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        } else {
+            link.rsplit('/').next().unwrap_or(link).to_string()
+        };
+        if code.is_empty() {
+            return Err(Error::Relay("short link has no code".into()));
+        }
+        self.fetch_short(&code).await
+    }
+
+    async fn fetch_short(&self, code: &str) -> Result<ShortLink> {
+        let response = self
+            .http
+            .get(self.endpoint(&format!("/v1/s/{code}")))
+            .send()
+            .await?;
+        handle_response(response)
+            .await?
+            .json()
+            .await
+            .map_err(Error::from)
     }
 }
 

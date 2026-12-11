@@ -41,11 +41,14 @@ import agency.oneorigin.intouch.ui.BannerHost
 import agency.oneorigin.intouch.ui.BrandMark
 import agency.oneorigin.intouch.ui.ContactSheet
 import agency.oneorigin.intouch.ui.ConversationScreen
+import agency.oneorigin.intouch.ui.CreateSpaceSheet
 import agency.oneorigin.intouch.ui.GateScreen
 import agency.oneorigin.intouch.ui.HomeScreen
 import agency.oneorigin.intouch.ui.InviteSheet
+import agency.oneorigin.intouch.ui.JoinSpaceSheet
 import agency.oneorigin.intouch.ui.ProfileSheet
 import agency.oneorigin.intouch.ui.RelaySheet
+import agency.oneorigin.intouch.ui.SpaceScreen
 import agency.oneorigin.intouch.ui.theme.InTouchTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -80,7 +83,7 @@ object IntentBus {
             Intent.ACTION_VIEW -> intent.dataString
             else -> null
         }?.trim()
-        if (!text.isNullOrBlank() && text.startsWith("intouch://")) {
+        if (!text.isNullOrBlank() && (text.startsWith("intouch://") || text.startsWith("https://"))) {
             _incoming.value = text
         }
     }
@@ -95,6 +98,9 @@ private sealed interface Sheet {
     data object AddContact : Sheet
     data object Relay : Sheet
     data object Profile : Sheet
+    data object CreateSpace : Sheet
+    data class JoinSpace(val prefill: String? = null) : Sheet
+    data object SpaceInvite : Sheet
     data class ContactInfo(val contact: Contact) : Sheet
 }
 
@@ -103,9 +109,11 @@ private fun InTouchApp() {
     val viewModel: InTouchViewModel = viewModel()
     val state by viewModel.state.collectAsStateWithLifecycle()
     val active = state.activeContact
+    val activeSpace = state.activeSpace
     val clipboard = LocalClipboardManager.current
     var sheet by remember { mutableStateOf<Sheet?>(null) }
     var addPrefill by remember { mutableStateOf<String?>(null) }
+    var joinPrefill by remember { mutableStateOf<String?>(null) }
     val incoming by IntentBus.incoming.collectAsStateWithLifecycle()
 
     // Sheet errors must outlive the transient banner (which auto-dismisses),
@@ -119,9 +127,25 @@ private fun InTouchApp() {
 
     LaunchedEffect(incoming) {
         val link = incoming ?: return@LaunchedEffect
-        addPrefill = link
-        sheet = Sheet.AddContact
         IntentBus.clear()
+        if (link.startsWith("intouch://space/")) {
+            joinPrefill = link
+            sheet = Sheet.JoinSpace(link)
+        } else if (link.startsWith("intouch://i/") || link.startsWith("intouch://v/")) {
+            addPrefill = link
+            sheet = Sheet.AddContact
+        } else {
+            // Short links can point at either a contact or a Space invitation.
+            viewModel.resolveLink(link) { resolved ->
+                if (resolved.startsWith("intouch://space/")) {
+                    joinPrefill = resolved
+                    sheet = Sheet.JoinSpace(resolved)
+                } else {
+                    addPrefill = resolved
+                    sheet = Sheet.AddContact
+                }
+            }
+        }
     }
 
     LaunchedEffect(state.phase) {
@@ -129,10 +153,15 @@ private fun InTouchApp() {
     }
 
     LaunchedEffect(sheet) {
-        if (sheet == Sheet.Invite) viewModel.openInvite()
+        when (sheet) {
+            Sheet.Invite -> viewModel.openInvite()
+            Sheet.SpaceInvite -> state.activeSpace?.id?.let(viewModel::openSpaceInvite)
+            else -> Unit
+        }
     }
 
-    BackHandler(enabled = active != null) { viewModel.clearPeer() }
+    BackHandler(enabled = activeSpace != null) { viewModel.closeSpace() }
+    BackHandler(enabled = activeSpace == null && active != null) { viewModel.clearPeer() }
 
     Box(Modifier.fillMaxSize()) {
         when {
@@ -146,20 +175,19 @@ private fun InTouchApp() {
                 onUnlock = viewModel::unlock,
             )
             else -> AnimatedContent(
-                targetState = active,
+                targetState = when {
+                    activeSpace != null -> Screen.Space
+                    active != null -> Screen.Conversation
+                    else -> Screen.Home
+                },
                 transitionSpec = {
-                    if (targetState != null) {
-                        (slideInHorizontally { it / 3 } + fadeIn()) togetherWith
-                            (slideOutHorizontally { -it / 6 } + fadeOut())
-                    } else {
-                        (slideInHorizontally { -it / 6 } + fadeIn()) togetherWith
-                            (slideOutHorizontally { it / 3 } + fadeOut())
-                    }
+                    (slideInHorizontally { it / 3 } + fadeIn()) togetherWith
+                        (slideOutHorizontally { -it / 6 } + fadeOut())
                 },
                 label = "screen",
-            ) { contact ->
-                if (contact == null) {
-                    HomeScreen(
+            ) { screen ->
+                when (screen) {
+                    Screen.Home -> HomeScreen(
                         state = state,
                         onOpenConversation = { viewModel.selectPeer(it.id) },
                         onInvite = { sheet = Sheet.Invite },
@@ -170,17 +198,42 @@ private fun InTouchApp() {
                         onSync = viewModel::sync,
                         onProfile = { sheet = Sheet.Profile },
                         onRelay = { sheet = Sheet.Relay },
-                    )
-                } else {
-                    ConversationScreen(
-                        contact = contact,
-                        messages = state.messages.filter { it.peerId == contact.id },
-                        syncing = state.syncing,
-                        onBack = viewModel::clearPeer,
-                        onSend = { body, onSent ->
-                            viewModel.send(contact.id, body, onSent)
+                        onCreateSpace = { sheet = Sheet.CreateSpace },
+                        onJoinSpace = {
+                            joinPrefill = null
+                            sheet = Sheet.JoinSpace()
                         },
-                        onInfo = { sheet = Sheet.ContactInfo(contact) },
+                        onOpenSpace = viewModel::openSpace,
+                    )
+
+                    Screen.Conversation -> active?.let { contact ->
+                        ConversationScreen(
+                            contact = contact,
+                            messages = state.messages.filter { it.peerId == contact.id },
+                            syncing = state.syncing,
+                            onBack = viewModel::clearPeer,
+                            onSend = { body, onSent ->
+                                viewModel.send(contact.id, body, onSent)
+                            },
+                            onInfo = { sheet = Sheet.ContactInfo(contact) },
+                        )
+                    }
+
+                    Screen.Space -> SpaceScreen(
+                        state = state,
+                        onBack = viewModel::closeSpace,
+                        onSelectChannel = viewModel::selectChannel,
+                        onSend = { body, onSent -> viewModel.sendSpace(body, onSent) },
+                        onInvite = { sheet = Sheet.SpaceInvite },
+                        onAction = { op, payload, onSuccess ->
+                            viewModel.spaceAction(op, payload, onSuccess)
+                        },
+                        onLeave = {
+                            viewModel.leaveSpace {
+                                sheet = null
+                            }
+                        },
+                        onSync = viewModel::sync,
                     )
                 }
             }
@@ -199,7 +252,7 @@ private fun InTouchApp() {
         null -> Unit
 
         Sheet.Invite -> InviteSheet(
-            invite = state.invite,
+            invite = state.inviteCard,
             loading = state.inviteLoading,
             fallbackRelay = state.relayUrl,
             error = sheetError,
@@ -207,6 +260,20 @@ private fun InTouchApp() {
             onDismiss = {
                 sheet = null
                 viewModel.dismissInvite()
+            },
+        )
+
+        Sheet.SpaceInvite -> InviteSheet(
+            invite = state.spaceInvite,
+            loading = state.spaceInviteLoading,
+            fallbackRelay = state.relayUrl,
+            error = sheetError,
+            title = "Invite to ${state.activeSpace?.name ?: "this Space"}",
+            subtitle = "The short link carries a signed, expiring Space capability. Members join without an account and the relay never sees the room.",
+            onRegenerate = { state.activeSpace?.id?.let(viewModel::openSpaceInvite) },
+            onDismiss = {
+                sheet = null
+                viewModel.dismissSpaceInvite()
             },
         )
 
@@ -236,13 +303,46 @@ private fun InTouchApp() {
             onDismiss = { sheet = null },
         )
 
+        Sheet.CreateSpace -> CreateSpaceSheet(
+            busy = state.busy,
+            error = sheetError,
+            onCreate = { kind, name, handle, description, color ->
+                viewModel.createSpace(kind, name, handle, description, color) {
+                    sheet = null
+                }
+            },
+            onDismiss = { sheet = null },
+        )
+
+        is Sheet.JoinSpace -> JoinSpaceSheet(
+            busy = state.busy,
+            error = sheetError,
+            initialLink = current.prefill,
+            onJoin = { link ->
+                viewModel.joinSpace(link) {
+                    sheet = null
+                    joinPrefill = null
+                }
+            },
+            onDismiss = {
+                sheet = null
+                joinPrefill = null
+            },
+        )
+
         Sheet.Profile -> state.identity?.let { identity ->
             ProfileSheet(
                 identity = identity,
+                profile = state.profile,
                 relayUrl = state.relayUrl,
                 outboxCount = state.outboxCount,
                 messageCount = state.messages.size,
                 contactCount = state.contacts.size,
+                busy = state.busy,
+                error = sheetError,
+                onSave = { profile, onSaved -> viewModel.saveProfile(profile, onSaved) },
+                onPresence = viewModel::setPresence,
+                onShare = { sheet = Sheet.Invite },
                 onRelay = { sheet = Sheet.Relay },
                 onLock = {
                     sheet = null
@@ -260,6 +360,12 @@ private fun InTouchApp() {
             },
         )
     }
+}
+
+private sealed interface Screen {
+    data object Home : Screen
+    data object Conversation : Screen
+    data object Space : Screen
 }
 
 @Composable

@@ -50,6 +50,16 @@ pub struct Envelope {
 impl Envelope {
     /// Encrypt and sign a text message for a verified contact.
     pub fn seal(sender: &Identity, recipient: &Contact, plaintext: &str) -> Result<Self> {
+        Self::seal_with_type(sender, recipient, plaintext, "text/plain; charset=utf-8")
+    }
+
+    /// Encrypt and sign a message with an explicit content type.
+    pub fn seal_with_type(
+        sender: &Identity,
+        recipient: &Contact,
+        plaintext: &str,
+        content_type: &str,
+    ) -> Result<Self> {
         if plaintext.is_empty() {
             return Err(Error::InvalidEnvelope("message cannot be empty".into()));
         }
@@ -89,7 +99,7 @@ impl Envelope {
             sender_encryption_key: sender.public().encryption_key,
             recipient_id: recipient.id.clone(),
             created_at,
-            content_type: "text/plain; charset=utf-8".into(),
+            content_type: content_type.to_string(),
             ephemeral_key: b64_encode(ephemeral_public.as_bytes()),
         };
 
@@ -181,6 +191,10 @@ impl Envelope {
 
     pub fn sender_handle(&self) -> &str {
         &self.signed.header.sender_handle
+    }
+
+    pub fn content_type(&self) -> &str {
+        &self.signed.header.content_type
     }
 
     pub fn created_at(&self) -> DateTime<Utc> {

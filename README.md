@@ -1,32 +1,55 @@
-# InTouch v0.01
+# InTouch v0.2
 
 **Connect. Communicate. Collaborate. Coordinate.**
 
-This is the first executable InTouch foundation: a local-first, end-to-end encrypted, one-to-one messaging loop with a Rust systems core, a CLI, a native Android app, and a store-and-forward relay. It implements the identity, envelope and storage layers of the [InTouch Blueprint v0.0.1](https://github.com/SirCollins-Agency/InTouch/blob/main/docs/BLUEPRINT.md) in Rust.
+InTouch is a local-first, end-to-end encrypted messenger and Spaces platform for
+Android, with a Rust systems core, a CLI and a store-and-forward relay. It implements
+the identity, envelope, storage, profile and Space layers of the
+[InTouch Blueprint v0.0.1](https://github.com/SirCollins-Agency/InTouch/blob/main/docs/BLUEPRINT.md).
 
 ## Download
 
-**Android 8.0+ (64-bit and 32-bit ARM) — [InTouch v0.01 APK](https://github.com/SirCollins-Agency/InTouch/releases/download/v0.1.0/InTouch-v0.1.0-android.apk)** · signed with the InTouch distribution key.
+**Android 8.0+ (ARM64) — [InTouch v0.2 APK](https://github.com/SirCollins-Agency/InTouch/releases/download/v0.2.0/InTouch-v0.2.0-android-arm64.apk)** · signed with the InTouch distribution key.
 
-The APK is published on the [v0.1.0 release](https://github.com/SirCollins-Agency/InTouch/releases/tag/v0.1.0) beside its
-`.sha256` checksum. Allow "install unknown apps" for your browser or file manager,
-then sideload it — there is no store involved.
+The attached v0.2.0 APK is `arm64-v8a`. A dual-ABI (`arm64-v8a` + `armeabi-v7a`) build is produced by the release CI pipeline for 32-bit devices; see [distribution](docs/DISTRIBUTION.md).
+
+The APK is published on the [v0.2.0 release](https://github.com/SirCollins-Agency/InTouch/releases/tag/v0.2.0)
+beside its `.sha256` checksum. Allow "install unknown apps" for your browser or file
+manager, then sideload it — there is no store involved.
 
 ## Highlights
 
-- **Self-certifying identity** — Ed25519 signing key, X25519 encryption key and an `itk1…` identifier derived from the signing key.
-- **Encrypted local vault** — SQLCipher with an Argon2id-derived key; identity, contacts, messages and outbox in one file.
-- **Signed invitations** — expiring `intouch://invite/...` capability links that are verified before a contact is stored.
-- **End-to-end encryption** — a fresh X25519 ephemeral key per message, HKDF-SHA256 and XChaCha20-Poly1305, signed by the sender.
-- **Store-and-forward relay** — opaque envelopes, signed fetch/ack, replay protection and mailbox limits.
-- **Offline-first** — compose and queue messages while the relay is unreachable; deliver on the next sync.
-- **Native Android app** — Kotlin + Jetpack Compose (Material 3), powered by the Rust core over JNI. No WebView, no web runtime.
+- **Lime Signal design** — a lime-first palette (`#C8FF4D`) with iris, mint and amber
+  support tones, built for calm contrast in dark and light.
+- **Structured profiles** — avatar, presence, status, pronouns, location, bio and
+  ordered links in one deliberate, editable profile card.
+- **Avatar studio** — initials, solid, gradient or photo avatars with in-app zoom and
+  pan framing. Photos stay in app-private storage.
+- **Short links and QR** — compact `intouch://i/` capabilities, `…/s/Ab3kP9xQ` relay
+  links and on-device QR matrices. Short, signed and expiring, never a wall of text.
+- **Spaces (Ring 2)** — communities, agencies and platforms with roles, channels,
+  announcements, events, resources, boundaries and signed invitations.
+- **Sealed Space conversation** — every Space message is an ordinary signed envelope
+  for each member; the relay sees the same shape as direct traffic.
+- **Self-certifying identity** — Ed25519 signing key, X25519 encryption key and an
+  `itk1…` identifier derived from the signing key.
+- **Encrypted local vault** — SQLCipher with an Argon2id-derived key; identity,
+  profile, contacts, messages, Spaces and the outbox in one file.
+- **End-to-end encryption** — a fresh X25519 ephemeral key per message, HKDF-SHA256
+  and XChaCha20-Poly1305, signed by the sender.
+- **Store-and-forward relay** — opaque envelopes, signed fetch/ack, replay protection
+  and mailbox limits, with an optional NATS event stream for operators.
+- **Offline-first** — compose and queue messages while the relay is unreachable;
+  deliver on the next sync.
+- **Native Android app** — Kotlin + Jetpack Compose (Material 3), powered by the Rust
+  core over JNI. No WebView, no web runtime.
 
 ## Design
 
 The mobile UI is native and built to feel intentional, not generic:
 
-- **Signal/WhatsApp** — conversation clarity, readable bubbles, obvious delivery/queued state.
+- **Signal/WhatsApp** — conversation clarity, readable bubbles, obvious delivery and
+  queued state.
 - **iMessage** — calm hierarchy and polish.
 - **Linear** — typographic discipline and restrained chrome.
 - **Material 3** — accessible, touch-first, motion with meaning.
@@ -69,14 +92,15 @@ intouch messages
 
 ## Android app
 
-The Android client lives in [`mobile/`](mobile/) (native Kotlin/Compose). It uses the same `intouch-core` via `intouch-jni`.
+The Android client lives in [`mobile/`](mobile/) (native Kotlin/Compose). It uses the
+same `intouch-core` through `intouch-jni`.
 
 ```sh
 # Prereqs: Android SDK/NDK, Rust Android targets, cargo-ndk
-rustup target add aarch64-linux-android
+rustup target add aarch64-linux-android armv7-linux-androideabi
 cargo install cargo-ndk
 
-# Build the JNI library for the device ABI
+# Build the JNI library for both device ABIs
 cargo ndk -t arm64-v8a -t armeabi-v7a -o mobile/app/src/main/jniLibs build --profile mobile -p intouch-jni
 
 # Build the APK
@@ -91,7 +115,15 @@ them the release variant falls back to the local debug key. The same steps are
 available as `fastlane android build` / `fastlane android release` — see
 [Distribution](docs/DISTRIBUTION.md).
 
-On-device flow: create/unlock identity → create invite → share `intouch://` link → add contact → send/sync.
+On-device flow: create/unlock identity → shape your profile → share a short link or QR
+→ add a contact → open or create a Space → invite members and talk.
+
+## Relay events (NATS)
+
+Set `INTOUCH_RELAY_NATS_URL=nats://host:4222` to have the relay publish a small event
+for each accepted envelope. Events carry identifiers and timestamps only — never
+plaintext, keys, handles or message bodies. The publisher is best-effort: when NATS is
+unreachable the relay keeps serving mail exactly as before.
 
 ## Commands
 
@@ -109,21 +141,26 @@ On-device flow: create/unlock identity → create invite → share `intouch://` 
 | `intouch export` | Export public vault JSON |
 | `intouch doctor` | Check vault, relay and queue health |
 
-Global options: `--home <dir>` (or `INTOUCH_HOME`), `--passphrase` (prefer prompt or `INTOUCH_PASSPHRASE`).
+Global options: `--home <dir>` (or `INTOUCH_HOME`), `--passphrase` (prefer prompt or
+`INTOUCH_PASSPHRASE`).
 
-Relay options: `--addr`, `--db`, `--max-envelope-bytes`, `--max-envelopes`, each with an `INTOUCH_RELAY_*` environment variable.
+Relay options: `--addr`, `--db`, `--max-envelope-bytes`, `--max-envelopes`, each with
+an `INTOUCH_RELAY_*` environment variable. NATS is enabled with
+`INTOUCH_RELAY_NATS_URL`.
 
 ## Docker
 
 ```sh
 docker run --rm -p 8788:8788 -v intouch-relay-data:/data \
-  ghcr.io/sircollins-agency/intouch-relay:v0.1.0
+  -e INTOUCH_RELAY_NATS_URL=nats://nats:4222 \
+  ghcr.io/sircollins-agency/intouch-relay:v0.2.0
 ```
 
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md)
-- [v0.01 release notes](docs/V0.01.md)
+- [v0.2 release notes](docs/releases/v0.2.0.md)
+- [v0.01 foundation notes](docs/V0.01.md)
 - [Threat model](docs/THREAT_MODEL.md)
 - [Distribution](docs/DISTRIBUTION.md)
 - [Blueprint](docs/BLUEPRINT.md)
@@ -132,11 +169,18 @@ docker run --rm -p 8788:8788 -v intouch-relay-data:/data \
 
 ## Status and scope
 
-InTouch is being built in rings. v0.01 is the Ring 0 foundation. Direct iroh transport, PKARR discovery, MLS group messaging, Spaces, media, multi-device sync and a native iOS client are planned but not included. On-device intelligence (QVAC) is Ring 3: v0.01 defines the adapter seam but ships no models. See [ARCHITECTURE.md](docs/ARCHITECTURE.md) §10 for the deferred-work table.
+InTouch is being built in rings. v0.1 delivered the Ring 0 foundation; v0.2 delivers
+Ring 2, Spaces and real-time coordination, on top of it. Direct iroh transport, PKARR
+discovery, MLS group messaging, live voice/video stages, media messages, multi-device
+sync and a native iOS client are planned but not included. On-device intelligence
+(QVAC) is Ring 3: the adapter seam exists, but no models ship. See
+[ARCHITECTURE.md](docs/ARCHITECTURE.md) §10 for the deferred-work table.
 
 ## Security
 
-InTouch v0.01 is a foundation, not a finished secure messenger. Read the [threat model](docs/THREAT_MODEL.md) before relying on it for sensitive communication, and report vulnerabilities privately per [SECURITY.md](SECURITY.md).
+InTouch v0.2 is a working product, not a finished secure messenger. Read the
+[threat model](docs/THREAT_MODEL.md) before relying on it for sensitive communication,
+and report vulnerabilities privately per [SECURITY.md](SECURITY.md).
 
 ## License
 

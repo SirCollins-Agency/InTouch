@@ -8,10 +8,10 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use intouch_core::workflow::{send_message, sync_vault};
+use intouch_core::workflow::{send_message, send_space_message, sync_vault};
 use intouch_core::{
-    Contact, Envelope, IdentityId, Invite, PublicIdentity, RelayClient, StoredMessage, Vault,
-    VaultPaths,
+    ChannelKind, Contact, Envelope, IdentityId, Invite, Profile, PublicIdentity, QrMatrix,
+    RelayClient, Space, SpaceInvite, SpaceKind, SpaceRole, StoredMessage, Vault, VaultPaths,
 };
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
@@ -52,19 +52,55 @@ fn with_vault<T>(
     use_vault(vault).map_err(|error| error.to_string())
 }
 
+fn with_vault_mut<T>(
+    use_vault: impl FnOnce(&mut Vault) -> intouch_core::Result<T>,
+) -> std::result::Result<T, String> {
+    let mut guard = lock_vault()?;
+    let vault = guard
+        .as_mut()
+        .ok_or_else(|| "the vault is locked".to_string())?;
+    use_vault(vault).map_err(|error| error.to_string())
+}
+
 fn bootstrap(vault: &Vault) -> intouch_core::Result<Value> {
     let identity: PublicIdentity = vault.public_identity();
     let contacts: Vec<Contact> = vault.list_contacts()?;
     let messages: Vec<StoredMessage> = vault.list_messages(None, 500)?;
+    let profile = vault.profile()?;
+    let spaces = vault.list_space_summaries(vault.identity().id())?;
     Ok(json!({
         "version": intouch_core::VERSION,
         "protocol_version": intouch_core::PROTOCOL_VERSION,
         "identity": identity,
+        "profile": profile,
         "contacts": contacts,
         "messages": messages,
+        "spaces": spaces,
         "relay_url": vault.relay_url()?,
         "outbox_count": vault.outbox_count()?,
     }))
+}
+
+fn parse_space_kind(value: &str) -> SpaceKind {
+    match value.to_ascii_lowercase().as_str() {
+        "agency" => SpaceKind::Agency,
+        "platform" => SpaceKind::Platform,
+        _ => SpaceKind::Community,
+    }
+}
+
+fn parse_space_role(value: &str) -> Option<SpaceRole> {
+    match value.to_ascii_lowercase().as_str() {
+        "admin" => Some(SpaceRole::Admin),
+        "moderator" => Some(SpaceRole::Moderator),
+        "member" => Some(SpaceRole::Member),
+        "guest" => Some(SpaceRole::Guest),
+        _ => None,
+    }
+}
+
+fn qr_for(value: &str, level: Option<String>) -> intouch_core::Result<QrMatrix> {
+    intouch_core::qr::encode(value, level.as_deref())
 }
 
 fn dispatch(request: &str) -> ApiResult {
@@ -124,19 +160,101 @@ fn dispatch(request: &str) -> ApiResult {
                 .get("ttl_hours")
                 .and_then(Value::as_i64)
                 .unwrap_or(168);
-            with_vault(|vault| {
+            let compact = request
+                .get("compact")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let want_short = request
+                .get("short")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let level = optional_string(&request, "qr_level");
+            let (uri, relay_url, expires_at) = with_vault(|vault| {
                 let relay = vault.relay_url()?;
-                let invite = Invite::create(vault.identity(), &relay, ttl)?;
-                Ok(json!({
-                    "uri": invite.to_uri()?,
-                    "relay_url": invite.payload.relay_url,
-                    "expires_at": invite.payload.expires_at,
-                }))
-            })
+                let invite = if compact {
+                    Invite::create_compact(vault.identity(), &relay, ttl)?
+                } else {
+                    Invite::create(vault.identity(), &relay, ttl)?
+                };
+                Ok((
+                    invite.to_uri()?,
+                    invite.payload.relay_url.clone(),
+                    invite.payload.expires_at,
+                ))
+            })?;
+
+            let mut short_url = None;
+            let mut share_url = uri.clone();
+            let mut short_error = None;
+            if want_short {
+                let result = runtime().block_on(async {
+                    let client = RelayClient::new(&relay_url).map_err(|e| e.to_string())?;
+                    client
+                        .shorten("invite", &uri, expires_at)
+                        .await
+                        .map_err(|e| e.to_string())
+                });
+                match result {
+                    Ok(link) => {
+                        short_url = Some(link.url.clone());
+                        share_url = link.url;
+                    }
+                    Err(error) => short_error = Some(error),
+                }
+            }
+            let qr = qr_for(&share_url, level.clone()).map_err(|e| e.to_string())?;
+            Ok(json!({
+                "uri": uri,
+                "share_url": share_url,
+                "short_url": short_url,
+                "relay_url": relay_url,
+                "expires_at": expires_at,
+                "qr": qr,
+                "short_error": short_error,
+            }))
+        }
+
+        "render_qr" => {
+            let content = required_string(&request, "content")?;
+            let level = optional_string(&request, "level");
+            let matrix = qr_for(&content, level).map_err(|error| error.to_string())?;
+            Ok(serde_json::to_value(matrix).map_err(|error| error.to_string())?)
+        }
+
+        "resolve_link" => {
+            let link = required_string(&request, "link")?;
+            let uri = if link.starts_with("http://")
+                || link.starts_with("https://")
+                || link.starts_with("intouch://s/")
+            {
+                let relay = with_vault(|vault| vault.relay_url())?;
+                runtime().block_on(async {
+                    let client = RelayClient::new(&relay).map_err(|e| e.to_string())?;
+                    client
+                        .resolve_short(&link)
+                        .await
+                        .map(|resolved| resolved.payload)
+                        .map_err(|e| e.to_string())
+                })?
+            } else {
+                link
+            };
+            Ok(json!({ "uri": uri }))
         }
 
         "add_contact" => {
-            let link = required_string(&request, "link")?;
+            let mut link = required_string(&request, "link")?;
+            if link.starts_with("http://")
+                || link.starts_with("https://")
+                || link.starts_with("intouch://s/")
+            {
+                let relay = with_vault(|vault| vault.relay_url())?;
+                let resolved = runtime().block_on(async {
+                    let client = RelayClient::new(&relay).map_err(|e| e.to_string())?;
+                    client.resolve_short(&link).await.map_err(|e| e.to_string())
+                })?;
+                link = resolved.payload;
+            }
             let invite = Invite::from_uri(&link).map_err(|error| error.to_string())?;
             let guard = lock_vault()?;
             let vault = guard
@@ -228,6 +346,293 @@ fn dispatch(request: &str) -> ApiResult {
             with_vault(|vault| {
                 let body = envelope.open(vault.identity())?;
                 Ok(json!({ "body": body }))
+            })
+        }
+
+        "profile" => with_vault(|vault| {
+            let profile = vault.profile()?;
+            Ok(serde_json::to_value(profile)?)
+        }),
+
+        "update_profile" => {
+            let raw = request
+                .get("profile")
+                .ok_or_else(|| "missing profile object".to_string())?;
+            let profile: Profile =
+                serde_json::from_value(raw.clone()).map_err(|error| error.to_string())?;
+            with_vault_mut(|vault| {
+                let saved = vault.update_profile(profile)?;
+                Ok(serde_json::to_value(saved)?)
+            })
+        }
+
+        "set_presence" => {
+            let presence = required_string(&request, "presence")?;
+            with_vault_mut(|vault| {
+                let profile = vault.update_presence(&presence)?;
+                Ok(json!({ "presence": profile.avatar.presence }))
+            })
+        }
+
+        "space_create" => {
+            let kind = parse_space_kind(&optional_string(&request, "kind").unwrap_or_default());
+            let name = required_string(&request, "name")?;
+            let handle = required_string(&request, "handle")?;
+            let description = optional_string(&request, "description").unwrap_or_default();
+            let color = optional_string(&request, "color");
+            with_vault(|vault| {
+                let space = Space::new(
+                    kind,
+                    &name,
+                    &handle,
+                    &description,
+                    vault.identity(),
+                    color.as_deref(),
+                )?;
+                vault.save_space(&space)?;
+                let view = space.view_for(vault.identity().id());
+                Ok(serde_json::to_value(view)?)
+            })
+        }
+
+        "spaces" => with_vault(|vault| {
+            let summaries = vault.list_space_summaries(vault.identity().id())?;
+            Ok(json!({ "spaces": summaries }))
+        }),
+
+        "space" => {
+            let space_id = required_string(&request, "space_id")?;
+            with_vault(|vault| {
+                let space = vault
+                    .load_space(&space_id)?
+                    .ok_or_else(|| intouch_core::Error::NotFound("Space not found".into()))?;
+                Ok(serde_json::to_value(space.view_for(vault.identity().id()))?)
+            })
+        }
+
+        "space_invite" => {
+            let space_id = required_string(&request, "space_id")?;
+            let ttl = request
+                .get("ttl_hours")
+                .and_then(Value::as_i64)
+                .unwrap_or(168);
+            let want_short = request
+                .get("short")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let level = optional_string(&request, "qr_level");
+            let (uri, relay_url, expires_at) = with_vault(|vault| {
+                let space = vault
+                    .load_space(&space_id)?
+                    .ok_or_else(|| intouch_core::Error::NotFound("Space not found".into()))?;
+                let invite = space.invite(vault.identity(), ttl)?;
+                let uri = invite.to_uri()?;
+                Ok((uri, vault.relay_url()?, invite.expires_at))
+            })?;
+
+            let mut short_url = None;
+            let mut share_url = uri.clone();
+            let mut short_error = None;
+            if want_short {
+                let result = runtime().block_on(async {
+                    let client = RelayClient::new(&relay_url).map_err(|e| e.to_string())?;
+                    client
+                        .shorten("space", &uri, expires_at)
+                        .await
+                        .map_err(|e| e.to_string())
+                });
+                match result {
+                    Ok(link) => {
+                        short_url = Some(link.url.clone());
+                        share_url = link.url;
+                    }
+                    Err(error) => short_error = Some(error),
+                }
+            }
+            let qr = qr_for(&share_url, level).map_err(|e| e.to_string())?;
+            Ok(json!({
+                "uri": uri,
+                "share_url": share_url,
+                "short_url": short_url,
+                "expires_at": expires_at,
+                "qr": qr,
+                "short_error": short_error,
+            }))
+        }
+
+        "space_join" => {
+            let mut link = required_string(&request, "link")?;
+            if link.starts_with("http://")
+                || link.starts_with("https://")
+                || link.starts_with("intouch://s/")
+            {
+                let relay = with_vault(|vault| vault.relay_url())?;
+                let resolved = runtime().block_on(async {
+                    let client = RelayClient::new(&relay).map_err(|e| e.to_string())?;
+                    client.resolve_short(&link).await.map_err(|e| e.to_string())
+                })?;
+                link = resolved.payload;
+            }
+            let invite = SpaceInvite::from_uri(&link).map_err(|error| error.to_string())?;
+            with_vault(|vault| {
+                let space = invite.accept(vault.identity())?;
+                vault.save_space(&space)?;
+                Ok(serde_json::to_value(space.view_for(vault.identity().id()))?)
+            })
+        }
+
+        "space_add_channel" => {
+            let space_id = required_string(&request, "space_id")?;
+            let name = required_string(&request, "name")?;
+            let topic = optional_string(&request, "topic").unwrap_or_default();
+            let kind = match optional_string(&request, "kind")
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "announcement" => ChannelKind::Announcement,
+                "stage" => ChannelKind::Stage,
+                _ => ChannelKind::Text,
+            };
+            with_vault(|vault| {
+                let mut space = vault
+                    .load_space(&space_id)?
+                    .ok_or_else(|| intouch_core::Error::NotFound("Space not found".into()))?;
+                let channel = space.add_channel(vault.identity().id(), &name, kind, &topic)?;
+                vault.save_space(&space)?;
+                Ok(serde_json::to_value(channel)?)
+            })
+        }
+
+        "space_set_role" => {
+            let space_id = required_string(&request, "space_id")?;
+            let member_id = required_string(&request, "member_id")?;
+            let role = parse_space_role(&required_string(&request, "role")?)
+                .ok_or_else(|| "unknown role".to_string())?;
+            let member = IdentityId::parse(member_id).map_err(|error| error.to_string())?;
+            with_vault(|vault| {
+                let mut space = vault
+                    .load_space(&space_id)?
+                    .ok_or_else(|| intouch_core::Error::NotFound("Space not found".into()))?;
+                space.set_role(vault.identity().id(), &member, role)?;
+                vault.save_space(&space)?;
+                Ok(json!({ "updated": true }))
+            })
+        }
+
+        "space_announce" => {
+            let space_id = required_string(&request, "space_id")?;
+            let title = required_string(&request, "title")?;
+            let body = required_string(&request, "body")?;
+            let channel_id = optional_string(&request, "channel_id").unwrap_or_default();
+            with_vault(|vault| {
+                let mut space = vault
+                    .load_space(&space_id)?
+                    .ok_or_else(|| intouch_core::Error::NotFound("Space not found".into()))?;
+                let announcement =
+                    space.post_announcement(vault.identity(), &channel_id, &title, &body)?;
+                vault.save_space(&space)?;
+                Ok(serde_json::to_value(announcement)?)
+            })
+        }
+
+        "space_add_event" => {
+            let space_id = required_string(&request, "space_id")?;
+            let title = required_string(&request, "title")?;
+            let starts_at = required_string(&request, "starts_at")?;
+            let starts_at = chrono::DateTime::parse_from_rfc3339(&starts_at)
+                .map_err(|error| error.to_string())?
+                .with_timezone(&chrono::Utc);
+            let description = optional_string(&request, "description").unwrap_or_default();
+            let location = optional_string(&request, "location").unwrap_or_default();
+            let ends_at = optional_string(&request, "ends_at")
+                .map(|value| chrono::DateTime::parse_from_rfc3339(&value))
+                .transpose()
+                .map_err(|error| error.to_string())?
+                .map(|value| value.with_timezone(&chrono::Utc));
+            with_vault(|vault| {
+                let mut space = vault
+                    .load_space(&space_id)?
+                    .ok_or_else(|| intouch_core::Error::NotFound("Space not found".into()))?;
+                let event = space.add_event(
+                    vault.identity().id(),
+                    &title,
+                    &description,
+                    starts_at,
+                    ends_at,
+                    &location,
+                )?;
+                vault.save_space(&space)?;
+                Ok(serde_json::to_value(event)?)
+            })
+        }
+
+        "space_add_resource" => {
+            let space_id = required_string(&request, "space_id")?;
+            let title = required_string(&request, "title")?;
+            let reference = required_string(&request, "reference")?;
+            let kind = optional_string(&request, "kind").unwrap_or_default();
+            with_vault(|vault| {
+                let mut space = vault
+                    .load_space(&space_id)?
+                    .ok_or_else(|| intouch_core::Error::NotFound("Space not found".into()))?;
+                let resource =
+                    space.add_resource(vault.identity().id(), &title, &reference, &kind)?;
+                vault.save_space(&space)?;
+                Ok(serde_json::to_value(resource)?)
+            })
+        }
+
+        "space_add_boundary" => {
+            let space_id = required_string(&request, "space_id")?;
+            let name = required_string(&request, "name")?;
+            let description = optional_string(&request, "description").unwrap_or_default();
+            let channel_id = optional_string(&request, "channel_id").unwrap_or_default();
+            with_vault(|vault| {
+                let mut space = vault
+                    .load_space(&space_id)?
+                    .ok_or_else(|| intouch_core::Error::NotFound("Space not found".into()))?;
+                let boundary =
+                    space.add_boundary(vault.identity().id(), &name, &description, &channel_id)?;
+                vault.save_space(&space)?;
+                Ok(serde_json::to_value(boundary)?)
+            })
+        }
+
+        "space_send" => {
+            let space_id = required_string(&request, "space_id")?;
+            let channel_id = required_string(&request, "channel_id")?;
+            let body = required_string(&request, "body")?;
+            let guard = lock_vault()?;
+            let vault = guard
+                .as_ref()
+                .ok_or_else(|| "the vault is locked".to_string())?;
+            let outcome = runtime()
+                .block_on(send_space_message(vault, &space_id, &channel_id, &body))
+                .map_err(|error| error.to_string())?;
+            Ok(serde_json::to_value(outcome).map_err(|error| error.to_string())?)
+        }
+
+        "space_messages" => {
+            let space_id = required_string(&request, "space_id")?;
+            let channel_id = optional_string(&request, "channel_id");
+            let limit = request
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|value| value as usize)
+                .unwrap_or(200);
+            with_vault(|vault| {
+                let messages =
+                    vault.list_space_messages(&space_id, channel_id.as_deref(), limit)?;
+                Ok(json!({ "messages": messages }))
+            })
+        }
+
+        "space_leave" => {
+            let space_id = required_string(&request, "space_id")?;
+            with_vault(|vault| {
+                vault.remove_space(&space_id)?;
+                Ok(json!({ "left": true }))
             })
         }
 

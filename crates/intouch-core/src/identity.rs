@@ -129,6 +129,18 @@ impl Identity {
         &self.display_name
     }
 
+    /// Change the human-facing handle while keeping the cryptographic identity.
+    pub fn set_handle(&mut self, handle: &str) -> Result<()> {
+        self.handle = validate_handle(handle)?;
+        Ok(())
+    }
+
+    /// Change the display name. The identity id never changes.
+    pub fn set_display_name(&mut self, display_name: &str) -> Result<()> {
+        self.display_name = validate_display_name(display_name)?;
+        Ok(())
+    }
+
     pub fn created_at(&self) -> DateTime<Utc> {
         self.created_at
     }
@@ -201,7 +213,7 @@ pub fn validate_handle(input: &str) -> Result<String> {
     Ok(format!("@{}", bare.to_ascii_lowercase()))
 }
 
-fn validate_display_name(input: &str) -> Result<String> {
+pub fn validate_display_name(input: &str) -> Result<String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(Error::InvalidHandle("display name cannot be empty".into()));

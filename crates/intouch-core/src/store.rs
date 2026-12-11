@@ -13,9 +13,13 @@ use crate::envelope::Envelope;
 use crate::error::{Error, Result};
 use crate::identity::{Identity, IdentityId, PublicIdentity};
 use crate::invite::{Contact, Invite, normalise_relay_url};
+use crate::profile::Profile;
+use crate::space::{
+    SPACE_MESSAGE_CONTENT_TYPE, Space, SpaceMessage, SpaceMessageRecord, SpaceSummary,
+};
 
 pub const MIN_PASSPHRASE_LEN: usize = 8;
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// Direction of a stored message relative to the local identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +63,15 @@ pub struct OutboxItem {
     pub attempts: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+}
+
+/// What happened to an incoming envelope after it was decrypted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IngestOutcome {
+    /// A direct message was stored. `false` means it was a duplicate.
+    Direct(bool),
+    /// A Space message was stored. `false` means it was a duplicate.
+    Space(bool),
 }
 
 /// A local-first, SQLCipher-encrypted identity and message vault.
@@ -172,6 +185,257 @@ impl Vault {
             params![value],
         )?;
         Ok(value)
+    }
+
+    /// The structured profile for this identity, or a fresh one derived from it.
+    pub fn profile(&self) -> Result<Profile> {
+        let raw: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = 'profile'", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        match raw {
+            Some(raw) => match serde_json::from_str::<Profile>(&raw) {
+                Ok(mut profile) => {
+                    profile.handle = self.identity.handle().to_string();
+                    profile.display_name = self.identity.display_name().to_string();
+                    Ok(profile)
+                }
+                Err(_) => Ok(Profile::for_identity(&self.identity)),
+            },
+            None => Ok(Profile::for_identity(&self.identity)),
+        }
+    }
+
+    /// Persist a validated profile and mirror the name/handle into the identity.
+    pub fn update_profile(&mut self, profile: Profile) -> Result<Profile> {
+        let profile = profile.sanitised(&self.identity)?;
+        self.identity.set_handle(&profile.handle)?;
+        self.identity.set_display_name(&profile.display_name)?;
+        self.conn.execute(
+            "UPDATE identity SET handle = ?1, display_name = ?2 WHERE singleton = 1",
+            params![self.identity.handle(), self.identity.display_name()],
+        )?;
+        let json = serde_json::to_string(&profile)?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('profile', ?1)",
+            params![json],
+        )?;
+        Ok(profile)
+    }
+
+    pub fn update_presence(&mut self, presence: &str) -> Result<Profile> {
+        let presence = match presence {
+            "active" | "away" | "focus" | "offline" => presence,
+            _ => "active",
+        };
+        let mut profile = self.profile()?;
+        profile.avatar.presence = presence.to_string();
+        profile.updated_at = Utc::now();
+        let json = serde_json::to_string(&profile)?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('profile', ?1)",
+            params![json],
+        )?;
+        Ok(profile)
+    }
+
+    pub fn save_space(&self, space: &Space) -> Result<()> {
+        let json = serde_json::to_string(space)?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO spaces (id, name, kind, updated_at, space_json)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                space.id,
+                space.name,
+                format!("{:?}", space.kind).to_ascii_lowercase(),
+                space.updated_at.to_rfc3339(),
+                json
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_space(&self, id: &str) -> Result<Option<Space>> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT space_json FROM spaces WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(raw) => Ok(Some(serde_json::from_str(&raw)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn list_space_models(&self) -> Result<Vec<Space>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT space_json FROM spaces ORDER BY updated_at DESC")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut spaces = Vec::new();
+        for row in rows {
+            spaces.push(serde_json::from_str(&row?)?);
+        }
+        Ok(spaces)
+    }
+
+    pub fn list_space_summaries(&self, viewer: &IdentityId) -> Result<Vec<SpaceSummary>> {
+        let spaces = self.list_space_models()?;
+        let mut summaries = Vec::with_capacity(spaces.len());
+        for space in spaces {
+            let last_activity = self.latest_space_activity(&space.id)?;
+            summaries.push(space.summary_for(viewer, last_activity));
+        }
+        summaries.sort_by_key(|summary| std::cmp::Reverse(summary.last_activity));
+        Ok(summaries)
+    }
+
+    pub fn remove_space(&self, id: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM spaces WHERE id = ?1", params![id])?;
+        self.conn.execute(
+            "DELETE FROM space_messages WHERE space_id = ?1",
+            params![id],
+        )?;
+        Ok(())
+    }
+
+    pub fn insert_space_message(&self, message: &SpaceMessageRecord) -> Result<bool> {
+        let changed = self.conn.execute(
+            "INSERT OR IGNORE INTO space_messages (
+                id, space_id, channel_id, sender_id, sender_name, body,
+                created_at, direction, status, envelope_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                message.id.to_string(),
+                message.space_id,
+                message.channel_id,
+                message.sender_id.as_str(),
+                message.sender_name,
+                message.body,
+                message.created_at.to_rfc3339(),
+                message.direction,
+                message.status,
+                message.envelope_json,
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn mark_space_message_sent(&self, id: Uuid) -> Result<()> {
+        self.conn.execute(
+            "UPDATE space_messages SET status = 'sent' WHERE id = ?1",
+            params![id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_space_message_queued(&self, id: Uuid) -> Result<()> {
+        self.conn.execute(
+            "UPDATE space_messages SET status = 'queued' WHERE id = ?1",
+            params![id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_space_messages(
+        &self,
+        space_id: &str,
+        channel_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<SpaceMessageRecord>> {
+        let limit = limit.clamp(1, 1000) as i64;
+        let mut messages = Vec::new();
+        if let Some(channel_id) = channel_id {
+            let mut statement = self.conn.prepare(
+                "SELECT id, space_id, channel_id, sender_id, sender_name, body,
+                        created_at, direction, status, envelope_json
+                 FROM space_messages
+                 WHERE space_id = ?1 AND channel_id = ?2
+                 ORDER BY created_at DESC, rowid DESC LIMIT ?3",
+            )?;
+            let rows =
+                statement.query_map(params![space_id, channel_id, limit], row_to_space_message)?;
+            for row in rows {
+                messages.push(row?);
+            }
+        } else {
+            let mut statement = self.conn.prepare(
+                "SELECT id, space_id, channel_id, sender_id, sender_name, body,
+                        created_at, direction, status, envelope_json
+                 FROM space_messages
+                 WHERE space_id = ?1
+                 ORDER BY created_at DESC, rowid DESC LIMIT ?2",
+            )?;
+            let rows = statement.query_map(params![space_id, limit], row_to_space_message)?;
+            for row in rows {
+                messages.push(row?);
+            }
+        }
+        messages.reverse();
+        Ok(messages)
+    }
+
+    pub fn latest_space_activity(&self, space_id: &str) -> Result<Option<DateTime<Utc>>> {
+        let value: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT MAX(created_at) FROM space_messages WHERE space_id = ?1",
+                params![space_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        match value {
+            Some(value) => Ok(Some(parse_db_time(&value)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Route a decrypted envelope into either the direct inbox or a Space.
+    pub fn ingest_incoming(&self, envelope: &Envelope, body: &str) -> Result<IngestOutcome> {
+        if envelope.content_type() != SPACE_MESSAGE_CONTENT_TYPE {
+            return Ok(IngestOutcome::Direct(self.insert_incoming(envelope, body)?));
+        }
+        let payload = SpaceMessage::from_json(body)?;
+        let Some(mut space) = self.load_space(&payload.space_id)? else {
+            return Err(Error::NotFound(format!(
+                "message for unknown Space {}",
+                payload.space_id
+            )));
+        };
+        if !space.is_member(envelope.sender_id()) {
+            return Err(Error::PermissionDenied(
+                "a non-member tried to post in this Space".into(),
+            ));
+        }
+        if !space
+            .channels
+            .iter()
+            .any(|channel| channel.id == payload.channel_id)
+        {
+            return Err(Error::NotFound("Space channel not found".into()));
+        }
+        space.touch_member(envelope.sender_id());
+        self.save_space(&space)?;
+        let record = SpaceMessageRecord {
+            id: envelope.id(),
+            space_id: payload.space_id,
+            channel_id: payload.channel_id,
+            sender_id: payload.sender_id,
+            sender_name: payload.sender_name,
+            body: payload.body,
+            created_at: payload.sent_at,
+            direction: "in".into(),
+            status: "received".into(),
+            envelope_json: Some(envelope.to_json()?),
+        };
+        Ok(IngestOutcome::Space(self.insert_space_message(&record)?))
     }
 
     pub fn add_contact(&self, contact: &Contact) -> Result<()> {
@@ -517,7 +781,28 @@ fn initialise_schema(conn: &Connection) -> Result<()> {
              attempts INTEGER NOT NULL DEFAULT 0,
              last_error TEXT
          );
-         PRAGMA user_version = 1;
+         CREATE TABLE IF NOT EXISTS spaces (
+             id TEXT PRIMARY KEY,
+             name TEXT NOT NULL,
+             kind TEXT NOT NULL,
+             updated_at TEXT NOT NULL,
+             space_json TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS space_messages (
+             id TEXT PRIMARY KEY,
+             space_id TEXT NOT NULL,
+             channel_id TEXT NOT NULL,
+             sender_id TEXT NOT NULL,
+             sender_name TEXT NOT NULL,
+             body TEXT NOT NULL,
+             created_at TEXT NOT NULL,
+             direction TEXT NOT NULL CHECK (direction IN ('in', 'out')),
+             status TEXT NOT NULL,
+             envelope_json TEXT
+         );
+         CREATE INDEX IF NOT EXISTS space_messages_channel_time
+             ON space_messages (space_id, channel_id, created_at);
+         PRAGMA user_version = 2;
          COMMIT;",
     )?;
     Ok(())
@@ -644,6 +929,42 @@ fn parse_db_time(value: &str) -> Result<DateTime<Utc>> {
     Ok(DateTime::parse_from_rfc3339(value)
         .map_err(|error| Error::Vault(format!("invalid stored timestamp: {error}")))?
         .with_timezone(&Utc))
+}
+
+fn row_to_space_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<SpaceMessageRecord> {
+    let id: String = row.get(0)?;
+    let sender_id: String = row.get(3)?;
+    let created_at: String = row.get(6)?;
+    Ok(SpaceMessageRecord {
+        id: Uuid::parse_str(&id).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?,
+        space_id: row.get(1)?,
+        channel_id: row.get(2)?,
+        sender_id: IdentityId::parse(sender_id).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                3,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?,
+        sender_name: row.get(4)?,
+        body: row.get(5)?,
+        created_at: parse_db_time(&created_at).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                6,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?,
+        direction: row.get(7)?,
+        status: row.get(8)?,
+        envelope_json: row.get(9)?,
+    })
 }
 
 #[cfg(test)]

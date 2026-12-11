@@ -19,6 +19,7 @@ dirs.workspace = true
 ed25519-dalek.workspace = true
 hex.workspace = true
 hkdf.workspace = true
+qrcode.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true

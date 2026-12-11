@@ -61,6 +61,22 @@ object InTouchIcons {
         )
     }
 
+    val Chat: ImageVector by lazy {
+        glyph(
+            "Chat",
+            "M20,2H4C2.9,2,2,2.9,2,4v18l4-4h14c1.1,0,2-0.9,2-2V4C22,2.9,21.1,2,20,2z" +
+                "M6,9h12v2H6V9zM14,14H6v-2h8V14zM18,8H6V6h12V8z",
+        )
+    }
+
+    val Shield: ImageVector by lazy {
+        glyph(
+            "Shield",
+            "M12,1L3,5v6c0,5.55,3.84,10.74,9,12c5.16-1.26,9-6.45,9-12V5L12,1z",
+            "M10.5,15.5l-3.5-3.5l1.41-1.41L10.5,12.67l5.09-5.09L17,9L10.5,15.5z",
+        )
+    }
+
     val Visibility: ImageVector by lazy {
         glyph(
             "Visibility",

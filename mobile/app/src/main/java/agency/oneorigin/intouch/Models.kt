@@ -1,5 +1,6 @@
 package agency.oneorigin.intouch
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
@@ -54,6 +55,231 @@ data class InviteInfo(
     val expiresAt: Instant,
 )
 
+enum class AvatarMode(val wire: String) {
+    Gradient("gradient"),
+    Photo("photo"),
+    Initials("initials"),
+    Solid("solid");
+
+    companion object {
+        fun from(value: String): AvatarMode = entries.firstOrNull { it.wire == value } ?: Gradient
+    }
+}
+
+data class Avatar(
+    val mode: AvatarMode = AvatarMode.Gradient,
+    val color: String = "#C8FF4D",
+    val photo: String? = null,
+    val scale: Float = 1f,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+    val presence: String = "active",
+)
+
+data class ProfileLink(
+    val label: String,
+    val url: String,
+)
+
+data class Profile(
+    val displayName: String,
+    val handle: String,
+    val status: String,
+    val bio: String,
+    val pronouns: String,
+    val location: String,
+    val website: String,
+    val avatar: Avatar,
+    val links: List<ProfileLink>,
+    val updatedAt: Instant,
+) {
+    val initials: String get() = initialsOf(displayName)
+    val primaryLink: ProfileLink? get() = links.firstOrNull()
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("version", 1)
+        put("display_name", displayName)
+        put("handle", handle)
+        put("status", status)
+        put("bio", bio)
+        put("pronouns", pronouns)
+        put("location", location)
+        put("website", website)
+        put("updated_at", updatedAt.toString())
+        put("avatar", JSONObject().apply {
+            put("mode", avatar.mode.wire)
+            put("color", avatar.color)
+            avatar.photo?.let { put("photo", it) }
+            put("scale", avatar.scale.toDouble())
+            put("offset_x", avatar.offsetX.toDouble())
+            put("offset_y", avatar.offsetY.toDouble())
+            put("presence", avatar.presence)
+        })
+        put("links", JSONArray().apply {
+            links.forEach { link ->
+                put(JSONObject().apply {
+                    put("label", link.label)
+                    put("url", link.url)
+                })
+            }
+        })
+    }
+}
+
+data class QrMatrix(
+    val version: Int,
+    val size: Int,
+    val errorCorrection: String,
+    val rows: List<String>,
+)
+
+data class InviteCard(
+    val uri: String,
+    val shareUrl: String,
+    val shortUrl: String?,
+    val relayUrl: String,
+    val expiresAt: Instant,
+    val qr: QrMatrix,
+    val shortError: String?,
+)
+
+enum class SpaceKind(val wire: String, val label: String) {
+    Community("community", "Community"),
+    Agency("agency", "Agency"),
+    Platform("platform", "Platform");
+
+    companion object {
+        fun from(value: String): SpaceKind = entries.firstOrNull { it.wire == value } ?: Community
+    }
+}
+
+data class SpaceMember(
+    val id: String,
+    val handle: String,
+    val displayName: String,
+    val role: String,
+    val joinedAt: Instant,
+    val lastSeen: Instant?,
+    val signingKey: String,
+) {
+    val initials: String get() = initialsOf(displayName)
+}
+
+enum class ChannelKind(val wire: String) {
+    Text("text"),
+    Announcement("announcement"),
+    Stage("stage");
+
+    companion object {
+        fun from(value: String): ChannelKind = entries.firstOrNull { it.wire == value } ?: Text
+    }
+}
+
+data class Channel(
+    val id: String,
+    val name: String,
+    val kind: ChannelKind,
+    val topic: String,
+    val createdAt: Instant,
+    val archived: Boolean,
+    val position: Int,
+)
+
+data class Announcement(
+    val id: String,
+    val channelId: String,
+    val authorId: String,
+    val authorName: String,
+    val title: String,
+    val body: String,
+    val createdAt: Instant,
+    val pinned: Boolean,
+)
+
+data class SpaceEvent(
+    val id: String,
+    val title: String,
+    val description: String,
+    val startsAt: Instant,
+    val endsAt: Instant?,
+    val location: String,
+    val createdBy: String,
+    val createdAt: Instant,
+)
+
+data class SpaceResource(
+    val id: String,
+    val title: String,
+    val reference: String,
+    val kind: String,
+    val addedBy: String,
+    val createdAt: Instant,
+)
+
+data class Boundary(
+    val id: String,
+    val name: String,
+    val description: String,
+    val appliesToChannel: String,
+)
+
+data class SpaceSummary(
+    val id: String,
+    val kind: SpaceKind,
+    val name: String,
+    val handle: String,
+    val description: String,
+    val color: String,
+    val role: String,
+    val memberCount: Int,
+    val channelCount: Int,
+    val eventCount: Int,
+    val resourceCount: Int,
+    val lastActivity: Instant?,
+) {
+    val initials: String get() = initialsOf(name)
+}
+
+data class SpaceView(
+    val id: String,
+    val kind: SpaceKind,
+    val name: String,
+    val handle: String,
+    val description: String,
+    val color: String,
+    val ownerId: String,
+    val role: String,
+    val visibility: String,
+    val joinPolicy: String,
+    val memberCount: Int,
+    val members: List<SpaceMember>,
+    val channels: List<Channel>,
+    val announcements: List<Announcement>,
+    val events: List<SpaceEvent>,
+    val resources: List<SpaceResource>,
+    val boundaries: List<Boundary>,
+    val createdAt: Instant,
+    val updatedAt: Instant,
+) {
+    val initials: String get() = initialsOf(name)
+
+    fun channel(id: String): Channel? = channels.firstOrNull { it.id == id }
+}
+
+data class SpaceMessage(
+    val id: String,
+    val spaceId: String,
+    val channelId: String,
+    val senderId: String,
+    val senderName: String,
+    val body: String,
+    val createdAt: Instant,
+    val direction: Direction,
+    val status: String,
+) {
+    val outgoing: Boolean get() = direction == Direction.Out
+}
+
 data class SyncSummary(
     val received: Int,
     val duplicates: Int,
@@ -96,6 +322,176 @@ fun JSONObject.toMessage(): Message = Message(
     createdAt = parseInstant(optString("created_at")),
     status = optString("status", "sent"),
 )
+
+fun JSONObject.toAvatar(): Avatar = Avatar(
+    mode = AvatarMode.from(optString("mode", "gradient")),
+    color = optString("color", "#C8FF4D"),
+    photo = optString("photo").takeIf { it.isNotBlank() },
+    scale = optDouble("scale", 1.0).toFloat(),
+    offsetX = optDouble("offset_x", 0.0).toFloat(),
+    offsetY = optDouble("offset_y", 0.0).toFloat(),
+    presence = optString("presence", "active"),
+)
+
+fun JSONObject.toProfile(): Profile = Profile(
+    displayName = optString("display_name", "You"),
+    handle = optString("handle", "@you"),
+    status = optString("status"),
+    bio = optString("bio"),
+    pronouns = optString("pronouns"),
+    location = optString("location"),
+    website = optString("website"),
+    avatar = optJSONObject("avatar")?.toAvatar() ?: Avatar(),
+    links = optJSONArray("links").mapObjects { link ->
+        ProfileLink(
+            label = link.optString("label"),
+            url = link.optString("url"),
+        )
+    },
+    updatedAt = parseInstant(optString("updated_at")),
+)
+
+fun JSONObject.toQrMatrix(): QrMatrix = QrMatrix(
+    version = optInt("version"),
+    size = optInt("size"),
+    errorCorrection = optString("error_correction", "Q"),
+    rows = optJSONArray("rows").mapStrings(),
+)
+
+fun JSONObject.toInviteCard(): InviteCard = InviteCard(
+    uri = getString("uri"),
+    shareUrl = optString("share_url", getString("uri")),
+    shortUrl = optString("short_url").takeIf { it.isNotBlank() },
+    relayUrl = optString("relay_url"),
+    expiresAt = parseInstant(optString("expires_at")),
+    qr = optJSONObject("qr")?.toQrMatrix() ?: QrMatrix(0, 0, "Q", emptyList()),
+    shortError = optString("short_error").takeIf { it.isNotBlank() },
+)
+
+fun JSONObject.toSpaceSummary(): SpaceSummary = SpaceSummary(
+    id = getString("id"),
+    kind = SpaceKind.from(optString("kind")),
+    name = optString("name", "Space"),
+    handle = optString("handle"),
+    description = optString("description"),
+    color = optString("color", "#C8FF4D"),
+    role = optString("role", "member"),
+    memberCount = optInt("member_count"),
+    channelCount = optInt("channel_count"),
+    eventCount = optInt("event_count"),
+    resourceCount = optInt("resource_count"),
+    lastActivity = optString("last_activity").takeIf { it.isNotBlank() }?.let(::parseInstant),
+)
+
+fun JSONObject.toSpaceMember(): SpaceMember = SpaceMember(
+    id = getString("id"),
+    handle = optString("handle"),
+    displayName = optString("display_name", "Member"),
+    role = optString("role", "member"),
+    joinedAt = parseInstant(optString("joined_at")),
+    lastSeen = optString("last_seen").takeIf { it.isNotBlank() }?.let(::parseInstant),
+    signingKey = optString("signing_key"),
+)
+
+fun JSONObject.toChannel(): Channel = Channel(
+    id = getString("id"),
+    name = optString("name", "channel"),
+    kind = ChannelKind.from(optString("kind")),
+    topic = optString("topic"),
+    createdAt = parseInstant(optString("created_at")),
+    archived = optBoolean("archived", false),
+    position = optInt("position"),
+)
+
+fun JSONObject.toAnnouncement(): Announcement = Announcement(
+    id = getString("id"),
+    channelId = optString("channel_id"),
+    authorId = optString("author_id"),
+    authorName = optString("author_name", "Team"),
+    title = optString("title"),
+    body = optString("body"),
+    createdAt = parseInstant(optString("created_at")),
+    pinned = optBoolean("pinned", false),
+)
+
+fun JSONObject.toSpaceEvent(): SpaceEvent = SpaceEvent(
+    id = getString("id"),
+    title = optString("title"),
+    description = optString("description"),
+    startsAt = parseInstant(optString("starts_at")),
+    endsAt = optString("ends_at").takeIf { it.isNotBlank() }?.let(::parseInstant),
+    location = optString("location"),
+    createdBy = optString("created_by"),
+    createdAt = parseInstant(optString("created_at")),
+)
+
+fun JSONObject.toSpaceResource(): SpaceResource = SpaceResource(
+    id = getString("id"),
+    title = optString("title"),
+    reference = optString("reference"),
+    kind = optString("kind"),
+    addedBy = optString("added_by"),
+    createdAt = parseInstant(optString("created_at")),
+)
+
+fun JSONObject.toBoundary(): Boundary = Boundary(
+    id = getString("id"),
+    name = optString("name"),
+    description = optString("description"),
+    appliesToChannel = optString("applies_to_channel"),
+)
+
+fun JSONObject.toSpaceView(): SpaceView = SpaceView(
+    id = getString("id"),
+    kind = SpaceKind.from(optString("kind")),
+    name = optString("name", "Space"),
+    handle = optString("handle"),
+    description = optString("description"),
+    color = optString("color", "#C8FF4D"),
+    ownerId = optString("owner_id"),
+    role = optString("role", "member"),
+    visibility = optString("visibility", "private"),
+    joinPolicy = optString("join_policy", "invite"),
+    memberCount = optInt("member_count"),
+    members = optJSONArray("members").mapObjects { it.toSpaceMember() },
+    channels = optJSONArray("channels").mapObjects { it.toChannel() },
+    announcements = optJSONArray("announcements").mapObjects { it.toAnnouncement() },
+    events = optJSONArray("events").mapObjects { it.toSpaceEvent() },
+    resources = optJSONArray("resources").mapObjects { it.toSpaceResource() },
+    boundaries = optJSONArray("boundaries").mapObjects { it.toBoundary() },
+    createdAt = parseInstant(optString("created_at")),
+    updatedAt = parseInstant(optString("updated_at")),
+)
+
+fun JSONObject.toSpaceMessage(): SpaceMessage = SpaceMessage(
+    id = getString("id"),
+    spaceId = optString("space_id"),
+    channelId = optString("channel_id"),
+    senderId = optString("sender_id"),
+    senderName = optString("sender_name", "Member"),
+    body = optString("body"),
+    createdAt = parseInstant(optString("created_at")),
+    direction = if (optString("direction") == "out") Direction.Out else Direction.In,
+    status = optString("status", "sent"),
+)
+
+private inline fun <T> JSONArray?.mapObjects(transform: (JSONObject) -> T): List<T> {
+    if (this == null) return emptyList()
+    val result = ArrayList<T>(length())
+    for (index in 0 until length()) {
+        optJSONObject(index)?.let { result += transform(it) }
+    }
+    return result
+}
+
+private fun JSONArray?.mapStrings(): List<String> {
+    if (this == null) return emptyList()
+    val result = ArrayList<String>(length())
+    for (index in 0 until length()) {
+        result += optString(index)
+    }
+    return result
+}
 
 fun parseInstant(value: String): Instant =
     runCatching { Instant.parse(value) }.getOrElse { Instant.now() }
