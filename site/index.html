@@ -246,8 +246,8 @@
     <section id="verify" aria-labelledby="verify-title">
       <h2 id="verify-title">Verify before you trust</h2>
       <p class="section-lede">Every release ships a SHA-256 checksum. Compare it after download, or check the signer certificate with <code>apksigner</code>.</p>
-      <pre><span class="k">$</span> sha256sum InTouch-v0.1.0-android-arm64.apk
-5402b04769b2c0254db44627ec182d78e0cd7b6d70a62ec1999f67d80b375310  InTouch-v0.1.0-android-arm64.apk
+      <pre><span class="k">$</span> sha256sum -c InTouch-v0.1.0-android-arm64.apk.sha256
+InTouch-v0.1.0-android-arm64.apk: OK
 
 <span class="k">$</span> apksigner verify --print-certs InTouch-v0.1.0-android-arm64.apk
 Signer #1 certificate SHA-256 digest: AE:BB:09:EA:78:C0:71:70:DE:4F:10:CA:05:C5:30:AA:D7:5B:BD:5C:43:6A:2B:39:75:DE:37:1C:6A:4E:63:0A</pre>
