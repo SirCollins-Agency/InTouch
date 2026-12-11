@@ -50,7 +50,7 @@ jobs:
       - run: cargo test --workspace --all-targets
 
   android:
-    name: Android (arm64 debug APK)
+    name: Android (arm64 APK)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -59,17 +59,18 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
           key: android-arm64
-      - name: Install NDK and cargo-ndk
+      - name: Install Android SDK packages and cargo-ndk
         run: |
           set -euo pipefail
-          sdkmanager "ndk;27.3.13750724" >/dev/null
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;27.3.13750724" >/dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.3.13750724" >> "$GITHUB_ENV"
           cargo install cargo-ndk --locked
       - name: Build Rust JNI library
