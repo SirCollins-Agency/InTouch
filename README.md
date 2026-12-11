@@ -6,7 +6,7 @@ This is the first executable InTouch foundation: a local-first, end-to-end encry
 
 ## Download
 
-**Android 8.0+ (arm64) — [InTouch v0.01 APK](https://github.com/SirCollins-Agency/InTouch/releases/download/v0.1.0/InTouch-v0.1.0-android-arm64.apk)** · 12 MB · signed with the InTouch distribution key.
+**Android 8.0+ (64-bit and 32-bit ARM) — [InTouch v0.01 APK](https://github.com/SirCollins-Agency/InTouch/releases/download/v0.1.0/InTouch-v0.1.0-android.apk)** · signed with the InTouch distribution key.
 
 The APK is published on the [v0.1.0 release](https://github.com/SirCollins-Agency/InTouch/releases/tag/v0.1.0) beside its
 `.sha256` checksum. Allow "install unknown apps" for your browser or file manager,
@@ -77,7 +77,7 @@ rustup target add aarch64-linux-android
 cargo install cargo-ndk
 
 # Build the JNI library for the device ABI
-cargo ndk -t arm64-v8a -o mobile/app/src/main/jniLibs build --profile mobile -p intouch-jni
+cargo ndk -t arm64-v8a -t armeabi-v7a -o mobile/app/src/main/jniLibs build --profile mobile -p intouch-jni
 
 # Build the APK
 cd mobile

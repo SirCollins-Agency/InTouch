@@ -8,7 +8,7 @@ This document describes how InTouch v0.01 is built, packaged, verified and insta
 |---|---|---|
 | `intouch-<target>.tar.gz` | GitHub Release | `intouch`, `intouch-relay`, `.sha256` |
 | `intouch-x86_64-pc-windows-msvc.zip` | GitHub Release | `intouch.exe`, `intouch-relay.exe`, `.sha256` |
-| `InTouch-v0.1.0-android-arm64.apk` | GitHub Release | Native Android app (arm64, signed with the InTouch distribution key) |
+| `InTouch-v0.1.0-android.apk` | GitHub Release | Native Android app (arm64-v8a + armeabi-v7a, Android 8.0+, signed with the InTouch distribution key) |
 | `ghcr.io/sircollins-agency/intouch-relay` | GHCR | Relay container (tag `v0.1.0`, `latest`) |
 | `site/index.html` | GitHub Pages | Download page with install and verification steps |
 | Source archive | GitHub | Auto-generated per tag |
@@ -21,6 +21,20 @@ Supported targets in the release workflow:
 - `x86_64-pc-windows-msvc`
 
 The Linux release is built on the oldest current GitHub-hosted Ubuntu image. The relay container is built from `rust:1-bookworm` and runs on `debian:bookworm-slim` as a non-root user (`uid 10001`).
+
+## Supported devices
+
+| | |
+|---|---|
+| Minimum Android | 8.0 (API 26) |
+| Target Android | 16 (API 36) |
+| CPU | 64-bit (arm64-v8a) and 32-bit (armeabi-v7a) ARM; one APK for both |
+| Memory | Runs on 4 GB devices: no `largeHeap`, no background service, and the vault snapshot is capped at 500 conversations/messages with 200-message threads |
+| Storage | ~12–20 MB installed plus the vault, which grows with message history |
+| Google Play | Not required — sideload the signed APK |
+
+The release pipeline fails if the built APK does not declare `minSdkVersion 26` or
+drops either ABI, so the floor cannot regress silently.
 
 ## Download page
 
@@ -115,7 +129,7 @@ cargo build --release --workspace
 Requirements: Android SDK (platform 36), NDK 27, JDK 17+, Rust targets `aarch64-linux-android` (and others as needed), `cargo-ndk`.
 
 ```sh
-cargo ndk -t arm64-v8a -o mobile/app/src/main/jniLibs build --profile mobile -p intouch-jni
+cargo ndk -t arm64-v8a -t armeabi-v7a -o mobile/app/src/main/jniLibs build --profile mobile -p intouch-jni
 cd mobile && ./gradlew :app:assembleRelease
 ```
 

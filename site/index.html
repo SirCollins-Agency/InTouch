@@ -195,7 +195,7 @@
       <h1>Private conversation, <em>close at hand.</em></h1>
       <p class="lede">InTouch is a local-first, end-to-end encrypted messenger. No account, no ads, no cloud copy of your messages.</p>
       <div class="cta-row">
-        <a class="button" href="https://github.com/SirCollins-Agency/InTouch/releases/latest/download/InTouch-v0.1.0-android-arm64.apk">
+        <a class="button" href="https://github.com/SirCollins-Agency/InTouch/releases/latest/download/InTouch-v0.1.0-android.apk">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
           Download for Android
           <small>APK · 12 MB</small>
@@ -203,7 +203,7 @@
         <a class="ghost" href="https://github.com/SirCollins-Agency/InTouch/releases/tag/v0.1.0">Release notes</a>
       </div>
       <p class="micro">
-        <span>Android 8.0+</span><span>arm64</span><span>12 MB</span><span>Signed APK</span>
+        <span>Android 8.0+</span><span>32 &amp; 64-bit ARM</span><span>Signed APK</span>
       </p>
     </div>
 
@@ -246,10 +246,10 @@
     <section id="verify" aria-labelledby="verify-title">
       <h2 id="verify-title">Verify before you trust</h2>
       <p class="section-lede">Every release ships a SHA-256 checksum. Compare it after download, or check the signer certificate with <code>apksigner</code>.</p>
-      <pre><span class="k">$</span> sha256sum -c InTouch-v0.1.0-android-arm64.apk.sha256
-InTouch-v0.1.0-android-arm64.apk: OK
+      <pre><span class="k">$</span> sha256sum -c InTouch-v0.1.0-android.apk.sha256
+InTouch-v0.1.0-android.apk: OK
 
-<span class="k">$</span> apksigner verify --print-certs InTouch-v0.1.0-android-arm64.apk
+<span class="k">$</span> apksigner verify --print-certs InTouch-v0.1.0-android.apk
 Signer #1 certificate SHA-256 digest: AE:BB:09:EA:78:C0:71:70:DE:4F:10:CA:05:C5:30:AA:D7:5B:BD:5C:43:6A:2B:39:75:DE:37:1C:6A:4E:63:0A</pre>
       <p class="micro">The checksum file is published beside the APK as <code>.sha256</code>.</p>
     </section>
@@ -290,7 +290,7 @@ Signer #1 certificate SHA-256 digest: AE:BB:09:EA:78:C0:71:70:DE:4F:10:CA:05:C5:
       <p class="section-lede">An honest preview is more useful than a polished claim. These are deliberate Ring 0 boundaries, not oversights.</p>
       <div class="limits">
         <ul>
-          <li>Arm64 Android only; no emulator or 32-bit build.</li>
+          <li>ARM Android only (32- and 64-bit); no x86 emulator build.</li>
           <li>One-to-one messaging; groups, voice and video come later.</li>
           <li>No multi-device sync or key recovery.</li>
           <li>Static X25519 keys, so no double-ratchet forward secrecy yet.</li>

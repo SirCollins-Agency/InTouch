@@ -50,7 +50,7 @@ jobs:
       - run: cargo test --workspace --all-targets
 
   android:
-    name: Android (arm64 APK)
+    name: Android (APK)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -61,7 +61,7 @@ jobs:
           java-version: "17"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi
       - uses: Swatinem/rust-cache@v2
         with:
           key: android-arm64
@@ -79,13 +79,24 @@ jobs:
           echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.3.13750724" >> "$GITHUB_ENV"
           cargo install cargo-ndk --locked
       - name: Build Rust JNI library
-        run: cargo ndk -t arm64-v8a -o mobile/app/src/main/jniLibs build --profile mobile -p intouch-jni
+        run: cargo ndk -t arm64-v8a -t armeabi-v7a -o mobile/app/src/main/jniLibs build --profile mobile -p intouch-jni
       - name: Assemble debug APK
         run: |
           set -euo pipefail
           cd mobile
           chmod +x gradlew
           ./gradlew --no-daemon :app:assembleDebug
+      - name: Check the Android 8 device floor
+        run: |
+          set -euo pipefail
+          APK=mobile/app/build/outputs/apk/debug/app-debug.apk
+          AAPT2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          SDK=$("$AAPT2" dump xmltree --file AndroidManifest.xml "$APK" | sed -n 's/.*minSdkVersion([^)]*)=\([0-9]*\).*/\1/p')
+          echo "minSdkVersion=$SDK"
+          test "$SDK" = "26"
+          for abi in arm64-v8a armeabi-v7a; do
+            unzip -l "$APK" | grep -q "lib/$abi/libintouch_jni.so"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: intouch-android-debug

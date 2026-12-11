@@ -16,8 +16,9 @@ android {
         versionName = "0.1.0"
 
         ndk {
-            // x86_64 is included once the emulator build is produced locally.
-            abiFilters += listOf("arm64-v8a")
+            // Both 64-bit and 32-bit ARM, so any Android 8+ phone can install
+            // the one published APK. x86 builds exist only for emulators.
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
