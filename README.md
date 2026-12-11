@@ -9,9 +9,12 @@ the identity, envelope, storage, profile and Space layers of the
 
 ## Download
 
-**Android 8.0+ (ARM64) — [InTouch v0.2 APK](https://github.com/SirCollins-Agency/InTouch/releases/download/v0.2.0/InTouch-v0.2.0-android-arm64.apk)** · signed with the InTouch distribution key.
+**Android 8.0+ — [InTouch v0.2 APK](https://github.com/SirCollins-Agency/InTouch/releases/download/v0.2.0/InTouch-v0.2.0-android.apk)** · dual-ABI (32- and 64-bit ARM), signed with the InTouch distribution key.
 
-The attached v0.2.0 APK is `arm64-v8a`. A dual-ABI (`arm64-v8a` + `armeabi-v7a`) build is produced by the release CI pipeline for 32-bit devices; see [distribution](docs/DISTRIBUTION.md).
+A smaller [ARM64-only APK](https://github.com/SirCollins-Agency/InTouch/releases/download/v0.2.0/InTouch-v0.2.0-android-arm64.apk)
+is also attached. The arm64-only build is produced locally for the immediate release;
+the universal dual-ABI (`arm64-v8a` + `armeabi-v7a`) build is produced by the release
+CI pipeline so 32-bit devices are covered too; see [distribution](docs/DISTRIBUTION.md).
 
 The APK is published on the [v0.2.0 release](https://github.com/SirCollins-Agency/InTouch/releases/tag/v0.2.0)
 beside its `.sha256` checksum. Allow "install unknown apps" for your browser or file

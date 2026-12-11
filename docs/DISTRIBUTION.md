@@ -8,7 +8,8 @@ This document describes how InTouch v0.2 is built, packaged, verified and instal
 |---|---|---|
 | `intouch-<target>.tar.gz` | GitHub Release | `intouch`, `intouch-relay`, `.sha256` |
 | `intouch-x86_64-pc-windows-msvc.zip` | GitHub Release | `intouch.exe`, `intouch-relay.exe`, `.sha256` |
-| `InTouch-v0.2.0-android-arm64.apk` | GitHub Release | Native Android app (arm64-v8a, Android 8.0+, signed with the InTouch distribution key). The release CI also produces a dual-ABI APK. |
+| `InTouch-v0.2.0-android.apk` | GitHub Release | Native Android app, dual-ABI (arm64-v8a + armeabi-v7a), Android 8.0+, signed with the InTouch distribution key. Built by the release CI. |
+| `InTouch-v0.2.0-android-arm64.apk` | GitHub Release | Smaller arm64-v8a-only build of the same app, signed with the same key; built locally for the immediate release. |
 | `ghcr.io/sircollins-agency/intouch-relay` | GHCR | Relay container (tag `v0.2.0`, `latest`) |
 | `site/index.html` | GitHub Pages | Download page with install and verification steps |
 | Source archive | GitHub | Auto-generated per tag |
@@ -28,7 +29,7 @@ The Linux release is built on the oldest current GitHub-hosted Ubuntu image. The
 |---|---|
 | Minimum Android | 8.0 (API 26) |
 | Target Android | 16 (API 36) |
-| CPU | 64-bit (arm64-v8a) and 32-bit (armeabi-v7a) ARM. The hand-built v0.2.0 release APK is arm64-v8a; the CI release build packs both ABIs. |
+| CPU | 64-bit (arm64-v8a) and 32-bit (armeabi-v7a) ARM. The universal v0.2.0 APK packs both ABIs (CI-built); a smaller arm64-only APK is also attached. |
 | Memory | Runs on 4 GB devices: no `largeHeap`, no background service, and the vault snapshot is capped at 500 conversations/messages with 200-message threads |
 | Storage | ~12–20 MB installed plus the vault, which grows with message history |
 | Google Play | Not required — sideload the signed APK |

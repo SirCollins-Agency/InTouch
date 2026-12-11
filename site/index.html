@@ -197,13 +197,13 @@
       <h1>Private conversation, <em>close at hand.</em></h1>
       <p class="lede">InTouch is a local-first, end-to-end encrypted messenger. Structured profiles, short links and QR invitations, and Spaces for communities, agencies and platforms — with no account, ads, or cloud copy of your messages.</p>
       <div class="cta-row">
-        <a class="button" href="https://github.com/SirCollins-Agency/InTouch/releases/latest/download/InTouch-v0.2.0-android-arm64.apk">
+        <a class="button" href="https://github.com/SirCollins-Agency/InTouch/releases/latest/download/InTouch-v0.2.0-android.apk">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
           Download for Android
-          <small>APK · 12 MB</small>
+          <small>APK · 21 MB · 32 &amp; 64-bit</small>
         </a>
         <a class="ghost" href="https://github.com/SirCollins-Agency/InTouch/releases/tag/v0.2.0">Release notes</a>
-        <p class="hero-note">The v0.2.0 download is built for <strong>ARM64</strong>. A dual-ABI build for 32-bit devices is produced by the release CI pipeline.</p>
+        <p class="hero-note">The universal v0.2.0 download covers <strong>32- and 64-bit ARM</strong>. A smaller <a href="https://github.com/SirCollins-Agency/InTouch/releases/latest/download/InTouch-v0.2.0-android-arm64.apk">ARM64-only APK</a> (12 MB) is attached for modern phones.</p>
       </div>
       <p class="micro">
         <span>Android 8.0+</span><span>32 &amp; 64-bit ARM</span><span>Signed APK</span>
@@ -249,10 +249,10 @@
     <section id="verify" aria-labelledby="verify-title">
       <h2 id="verify-title">Verify before you trust</h2>
       <p class="section-lede">Every release ships a SHA-256 checksum. Compare it after download, or check the signer certificate with <code>apksigner</code>.</p>
-      <pre><span class="k">$</span> sha256sum -c InTouch-v0.2.0-android-arm64.apk.sha256
-InTouch-v0.2.0-android-arm64.apk: OK
+      <pre><span class="k">$</span> sha256sum -c InTouch-v0.2.0-android.apk.sha256
+InTouch-v0.2.0-android.apk: OK
 
-<span class="k">$</span> apksigner verify --print-certs InTouch-v0.2.0-android-arm64.apk
+<span class="k">$</span> apksigner verify --print-certs InTouch-v0.2.0-android.apk
 Signer #1 certificate SHA-256 digest: AE:BB:09:EA:78:C0:71:70:DE:4F:10:CA:05:C5:30:AA:D7:5B:BD:5C:43:6A:2B:39:75:DE:37:1C:6A:4E:63:0A</pre>
       <p class="micro">The checksum file is published beside the APK as <code>.sha256</code>.</p>
     </section>
