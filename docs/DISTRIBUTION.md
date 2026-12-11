@@ -22,6 +22,20 @@ Supported targets in the release workflow:
 
 The Linux release is built on the oldest current GitHub-hosted Ubuntu image. The relay container is built from `rust:1-bookworm` and runs on `debian:bookworm-slim` as a non-root user (`uid 10001`).
 
+## Download page
+
+`site/index.html` is a self-contained page (no fonts, scripts or assets from third
+parties) that explains installation, shows the checksum and signer fingerprint, and
+links straight to the APK. Serve it from any static host, or publish it with GitHub
+Pages:
+
+```sh
+# Settings → Pages → Source: Deploy from a branch → main → /site
+```
+
+Pages is only available for this repository once it is public, because the account is
+on the free plan and private Pages requires a paid tier.
+
 ## Release process
 
 1. Update `CHANGELOG.md` and `docs/releases/v0.1.0.md`.
@@ -127,7 +141,7 @@ clean checkout still produces an installable APK. CI reads the same values from 
 The v0.01 signing certificate fingerprint is:
 
 ```
-SHA-256  <filled in by the release build>
+SHA-256  AE:BB:09:EA:78:C0:71:70:DE:4F:10:CA:05:C5:30:AA:D7:5B:BD:5C:43:6A:2B:39:75:DE:37:1C:6A:4E:63:0A
 ```
 
 Keep the keystore off the repository and off CI: if it is lost, future versions cannot

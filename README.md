@@ -4,6 +4,14 @@
 
 This is the first executable InTouch foundation: a local-first, end-to-end encrypted, one-to-one messaging loop with a Rust systems core, a CLI, a native Android app, and a store-and-forward relay. It implements the identity, envelope and storage layers of the [InTouch Blueprint v0.0.1](https://github.com/SirCollins-Agency/InTouch/blob/main/docs/BLUEPRINT.md) in Rust.
 
+## Download
+
+**Android 8.0+ (arm64) — [InTouch v0.01 APK](https://github.com/SirCollins-Agency/InTouch/releases/download/v0.1.0/InTouch-v0.1.0-android-arm64.apk)** · 12 MB · signed with the InTouch distribution key.
+
+The APK is published on the [v0.1.0 release](https://github.com/SirCollins-Agency/InTouch/releases/tag/v0.1.0) beside its
+`.sha256` checksum. Allow "install unknown apps" for your browser or file manager,
+then sideload it — there is no store involved.
+
 ## Highlights
 
 - **Self-certifying identity** — Ed25519 signing key, X25519 encryption key and an `itk1…` identifier derived from the signing key.
@@ -73,9 +81,15 @@ cargo ndk -t arm64-v8a -o mobile/app/src/main/jniLibs build --profile mobile -p 
 
 # Build the APK
 cd mobile
-./gradlew :app:assembleDebug
-# APK: mobile/app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:assembleRelease
+# APK: mobile/app/build/outputs/apk/release/app-release.apk
 ```
+
+Release builds read the distribution keystore from `INTOUCH_KEYSTORE`,
+`INTOUCH_KEYSTORE_PASSWORD`, `INTOUCH_KEY_ALIAS` and `INTOUCH_KEY_PASSWORD`; without
+them the release variant falls back to the local debug key. The same steps are
+available as `fastlane android build` / `fastlane android release` — see
+[Distribution](docs/DISTRIBUTION.md).
 
 On-device flow: create/unlock identity → create invite → share `intouch://` link → add contact → send/sync.
 
