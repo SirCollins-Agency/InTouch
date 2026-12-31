@@ -308,43 +308,18 @@ fun ConversationScreen(
                 }
             }
 
-            AnimatedVisibility(
+            ScrollToLatestPill(
                 visible = !nearBottom && entries.isNotEmpty() && !searching,
-                enter = fadeIn() + slideInVertically { it / 2 },
-                exit = fadeOut() + slideOutVertically { it / 2 },
+                onClick = {
+                    scope.launch {
+                        val target = (if (showIntro) 1 else 0) + entries.lastIndex
+                        listState.animateScrollToItem(target.coerceAtLeast(0))
+                    }
+                },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 12.dp),
-            ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    shape = CircleShape,
-                    shadowElevation = 2.dp,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable {
-                            scope.launch {
-                                val target = (if (showIntro) 1 else 0) + entries.lastIndex
-                                listState.animateScrollToItem(target.coerceAtLeast(0))
-                            }
-                        },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = InTouchIcons.ArrowDown,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp),
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Latest", style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-            }
+            )
         }
 
         AnimatedVisibility(visible = selected != null) {
@@ -393,6 +368,44 @@ fun ConversationScreen(
             },
             modifier = Modifier.navigationBarsPadding(),
         )
+    }
+}
+
+@Composable
+private fun ScrollToLatestPill(
+    visible: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn() + slideInVertically { it / 2 },
+        exit = fadeOut() + slideOutVertically { it / 2 },
+        modifier = modifier,
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            shape = CircleShape,
+            shadowElevation = 2.dp,
+            modifier = Modifier
+                .clip(CircleShape)
+                .clickable(onClick = onClick),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = InTouchIcons.ArrowDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Latest", style = MaterialTheme.typography.labelSmall)
+            }
+        }
     }
 }
 
@@ -965,8 +978,8 @@ private fun MessageActionBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            MessageActionChip(InTouchIcons.Reply, "Reply", onReply)
-            MessageActionChip(InTouchIcons.ContentCopy, "Copy", onCopy)
+            MessageActionChip(InTouchIcons.Reply, "Reply", onClick = onReply)
+            MessageActionChip(InTouchIcons.ContentCopy, "Copy", onClick = onCopy)
             MessageActionChip(
                 icon = InTouchIcons.Delete,
                 label = "Delete",
