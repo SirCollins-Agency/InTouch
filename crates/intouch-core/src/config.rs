@@ -11,6 +11,12 @@ use crate::error::{Error, Result};
 
 pub const DEFAULT_RELAY_URL: &str = "http://127.0.0.1:8788";
 pub const VAULT_FILE_VERSION: u32 = 1;
+pub const KDF_ARGON2ID: &str = "argon2id";
+pub const KDF_ARGON2ID_VERSION: u32 = 1;
+
+fn default_kdf_version() -> u32 {
+    KDF_ARGON2ID_VERSION
+}
 
 /// Filesystem locations belonging to one local InTouch vault.
 #[derive(Clone, Debug)]
@@ -69,6 +75,11 @@ impl VaultPaths {
 pub struct VaultFile {
     pub version: u32,
     pub kdf: String,
+    /// Version of the KDF parameter set. Field defaults to 1 so vaults written
+    /// by v0.3 keep opening while future parameter changes can be migrated
+    /// explicitly instead of silently deriving a different key.
+    #[serde(default = "default_kdf_version")]
+    pub kdf_version: u32,
     pub salt: String,
     pub created_at: DateTime<Utc>,
 }
@@ -77,7 +88,8 @@ impl VaultFile {
     pub fn create() -> Result<Self> {
         Ok(Self {
             version: VAULT_FILE_VERSION,
-            kdf: "argon2id".into(),
+            kdf: KDF_ARGON2ID.into(),
+            kdf_version: KDF_ARGON2ID_VERSION,
             salt: b64_encode(&random_bytes::<ARGON2_SALT_LEN>()),
             created_at: Utc::now(),
         })
@@ -88,6 +100,15 @@ impl VaultFile {
         let vault: Self = serde_json::from_slice(&bytes)?;
         if vault.version != VAULT_FILE_VERSION {
             return Err(Error::UnsupportedVersion(vault.version));
+        }
+        if vault.kdf != KDF_ARGON2ID {
+            return Err(Error::Vault(format!(
+                "unsupported vault key derivation function: {}",
+                vault.kdf
+            )));
+        }
+        if vault.kdf_version != KDF_ARGON2ID_VERSION {
+            return Err(Error::UnsupportedVersion(vault.kdf_version));
         }
         let salt = b64_decode(&vault.salt)?;
         if salt.len() < 8 {

@@ -10,7 +10,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use intouch_core::encoding::{b64_decode, b64_encode};
 use intouch_core::workflow::{
-    fetch_attachment, send_file, send_message, send_space_message, sync_vault,
+    fetch_attachment, send_file, send_message_with_reply, send_space_message, sync_vault,
 };
 use intouch_core::{
     ChannelKind, Contact, DirectoryRecord, Envelope, IdentityId, Invite, Profile, PublicIdentity,
@@ -21,6 +21,7 @@ use jni::JNIEnv;
 use jni::objects::{JClass, JString};
 use jni::sys::jstring;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 type ApiResult = std::result::Result<Value, String>;
 
@@ -191,7 +192,7 @@ fn dispatch(request: &str) -> ApiResult {
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
             let level = optional_string(&request, "qr_level");
-            let (uri, relay_url, expires_at) = with_vault(|vault| {
+            let (uri, relay_url, expires_at, signer) = with_vault(|vault| {
                 let relay = vault.relay_url()?;
                 let invite = if compact {
                     Invite::create_compact(vault.identity(), &relay, ttl)?
@@ -202,6 +203,7 @@ fn dispatch(request: &str) -> ApiResult {
                     invite.to_uri()?,
                     invite.payload.relay_url.clone(),
                     invite.payload.expires_at,
+                    vault.identity().clone(),
                 ))
             })?;
 
@@ -212,7 +214,7 @@ fn dispatch(request: &str) -> ApiResult {
                 let result = runtime().block_on(async {
                     let client = RelayClient::new(&relay_url).map_err(|e| e.to_string())?;
                     client
-                        .shorten("invite", &uri, expires_at)
+                        .shorten(&signer, "invite", &uri, expires_at)
                         .await
                         .map_err(|e| e.to_string())
                 });
@@ -297,6 +299,13 @@ fn dispatch(request: &str) -> ApiResult {
             if body.trim().is_empty() {
                 return Err("message cannot be empty".into());
             }
+            let reply_to = optional_string(&request, "reply_to")
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| {
+                    Uuid::parse_str(value.trim())
+                        .map_err(|_| "reply reference is not a valid message id".to_string())
+                })
+                .transpose()?;
             let peer = IdentityId::parse(peer_id).map_err(|error| error.to_string())?;
             let contact = with_vault(|vault| vault.contact_by_id(&peer))?
                 .ok_or_else(|| "contact not found".to_string())?;
@@ -305,9 +314,17 @@ fn dispatch(request: &str) -> ApiResult {
                 .as_ref()
                 .ok_or_else(|| "the vault is locked".to_string())?;
             let outcome = runtime()
-                .block_on(send_message(vault, &contact, &body, None))
+                .block_on(send_message_with_reply(
+                    vault, &contact, &body, reply_to, None,
+                ))
                 .map_err(|error| error.to_string())?;
             Ok(serde_json::to_value(outcome).map_err(|error| error.to_string())?)
+        }
+
+        "delete_message" => {
+            let id = Uuid::parse_str(&required_string(&request, "id")?)
+                .map_err(|_| "message id is invalid".to_string())?;
+            with_vault(|vault| Ok(json!({ "deleted": vault.delete_message(id)? })))
         }
 
         "send_file" => {
@@ -525,13 +542,18 @@ fn dispatch(request: &str) -> ApiResult {
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
             let level = optional_string(&request, "qr_level");
-            let (uri, relay_url, expires_at) = with_vault(|vault| {
+            let (uri, relay_url, expires_at, signer) = with_vault(|vault| {
                 let space = vault
                     .load_space(&space_id)?
                     .ok_or_else(|| intouch_core::Error::NotFound("Space not found".into()))?;
                 let invite = space.invite(vault.identity(), ttl)?;
                 let uri = invite.to_uri()?;
-                Ok((uri, vault.relay_url()?, invite.expires_at))
+                Ok((
+                    uri,
+                    vault.relay_url()?,
+                    invite.expires_at,
+                    vault.identity().clone(),
+                ))
             })?;
 
             let mut short_url = None;
@@ -541,7 +563,7 @@ fn dispatch(request: &str) -> ApiResult {
                 let result = runtime().block_on(async {
                     let client = RelayClient::new(&relay_url).map_err(|e| e.to_string())?;
                     client
-                        .shorten("space", &uri, expires_at)
+                        .shorten(&signer, "space", &uri, expires_at)
                         .await
                         .map_err(|e| e.to_string())
                 });

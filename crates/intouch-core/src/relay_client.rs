@@ -12,6 +12,7 @@ use crate::envelope::Envelope;
 use crate::error::{Error, Result};
 use crate::identity::{Identity, IdentityId};
 use crate::invite::normalise_relay_url;
+use crate::relay_auth::{BLOB_AUTH_HEADER, BlobUploadAuth, ShortenAuth, encode_blob_auth};
 
 const REQUEST_TIMEOUT_SECONDS: u64 = 20;
 const MAX_CLOCK_SKEW_SECONDS: i64 = 300;
@@ -168,13 +169,6 @@ pub struct ShortLink {
     pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 
-#[derive(Serialize)]
-struct ShortenRequest<'a> {
-    kind: &'a str,
-    payload: &'a str,
-    expires_at: chrono::DateTime<chrono::Utc>,
-}
-
 #[derive(Clone, Debug)]
 pub struct RelayClient {
     http: reqwest::Client,
@@ -270,13 +264,20 @@ impl RelayClient {
     }
 
     /// Upload an already-encrypted attachment under its opaque identifier.
-    pub async fn put_blob(&self, id: &str, ciphertext: Vec<u8>) -> Result<()> {
+    ///
+    /// The upload is bound to the sender identity and ciphertext digest so a
+    /// third party cannot overwrite or fill a relay with anonymous blobs.
+    pub async fn put_blob(&self, identity: &Identity, id: &str, ciphertext: Vec<u8>) -> Result<()> {
         uuid::Uuid::parse_str(id)
             .map_err(|_| Error::Relay("attachment identifier is not a UUID".into()))?;
+        let expires_at = Utc::now() + chrono::Duration::hours(1);
+        let auth = BlobUploadAuth::new(identity, id, &ciphertext, expires_at)?;
+        let header = encode_blob_auth(&auth)?;
         let response = self
             .http
             .put(self.endpoint(&format!("/v1/blobs/{id}")))
             .header("content-type", "application/octet-stream")
+            .header(BLOB_AUTH_HEADER, header)
             .body(ciphertext)
             .send()
             .await?;
@@ -336,17 +337,16 @@ impl RelayClient {
     }
 
     /// Ask the relay to store an invitation behind a short code.
+    ///
+    /// Short-link creation is a signed write bound to the requesting identity.
     pub async fn shorten(
         &self,
+        identity: &Identity,
         kind: &str,
         payload: &str,
         expires_at: chrono::DateTime<chrono::Utc>,
     ) -> Result<ShortLink> {
-        let request = ShortenRequest {
-            kind,
-            payload,
-            expires_at,
-        };
+        let request = ShortenAuth::new(identity, kind, payload, expires_at)?;
         let response = self
             .http
             .post(self.endpoint("/v1/shorten"))

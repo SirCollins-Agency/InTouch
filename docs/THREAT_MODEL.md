@@ -1,8 +1,8 @@
-# InTouch v0.01 — Threat Model
+# InTouch — Threat Model
 
-**Scope:** `intouch-core`, `intouch-cli`, `intouch-jni`, `intouch-relay` and the native Android app, as shipped in v0.01 (release 0.1.0).
+**Scope:** `intouch-core`, `intouch-cli`, `intouch-jni`, `intouch-relay` and the native Android app, as shipped in v0.4 (release 0.4.0). The original v0.01 analysis is retained below; §8 records the v0.4 trust-spine changes.
 
-This document describes what InTouch v0.01 protects, what it explicitly does not protect, and which assumptions the design depends on. It follows a lightweight STRIDE-style structure. It is a working document: every release must re-evaluate it.
+This document describes what InTouch protects, what it explicitly does not protect, and which assumptions the design depends on. It follows a lightweight STRIDE-style structure. It is a working document: every release must re-evaluate it.
 
 ## 1. Assets
 
@@ -117,3 +117,23 @@ v0.01 does not implement sealed sender, cover traffic, padding or onion routing.
 ## 7. Reporting
 
 Report vulnerabilities privately as described in [SECURITY.md](../SECURITY.md). Do not open a public issue for a suspected vulnerability.
+
+## 8. v0.4 trust-spine updates
+
+v0.4 changes the threat profile in several concrete ways:
+
+| Area | v0.4 control | Residual risk |
+|---|---|---|
+| Blob uploads | Signed `BlobUploadAuth` binds identity, blob id, ciphertext digest, size, timestamp, expiry and single-use nonce; relay verifies before writing and rate-limits per identity | A compromised identity can still upload up to its rate limit; blobs are unreadable ciphertext and expire after 30 days |
+| Short-link creation | Signed `ShortenAuth` binds owner, kind, payload, timestamp, expiry and nonce; relay enforces kind, payload size and max expiry | Metadata of link creation (owner id, timing) is visible to the relay |
+| Relay write abuse | Fixed-window per-identity limits for envelopes, blobs and short links; replay cache retained for signed requests | In-memory replay cache and rate windows reset on relay restart; distributed relays do not share state |
+| Directory records | v2 records sign canonical JSON including `updated_at` and reject future timestamps; legacy v1 records verify read-only | Handle resolution remains relay-assisted, not DHT-backed |
+| Space messages | Inner sender must equal the signed envelope sender; role, membership, channel existence, archived state, announcement permission and timestamp are checked; sender name comes from membership | A member with a valid key can still post within their permissions; relay sees sender/recipient metadata |
+| Poison envelopes | Verified envelopes that cannot be decrypted or stored are reported and acknowledged/quarantined instead of blocking sync | A malicious sender can still consume a delivery slot and surface an error |
+| Outbox delivery | Exponential backoff, max attempts and abandonment of invalid queued envelopes; failed status visible locally | A permanently unreachable relay eventually produces failed messages rather than infinite retries |
+| Vault storage | Schema v3 additive migrations, future-schema rejection, KDF identifier/version validation | SQLCipher/device compromise and weak passphrases remain the main local risks |
+| Local delete | Deletes local message row and matching outbox entry only | Remote copies, relay envelopes already delivered and other members' devices are unaffected |
+| Conversation UI | Native Compose text rendering, no WebView; reply/search/draft state stays in process and vault | Clipboard, screenshots and Android backup behaviour remain platform concerns |
+
+The earlier limitations on forward secrecy, metadata visibility, key rotation,
+multi-device sync, group MLS keys and non-relay transport still apply to v0.4.

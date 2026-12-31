@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::attachment::{
     FILE_CONTENT_TYPE, FilePayload, MAX_ATTACHMENT_BYTES, open_file, seal_file,
 };
+use crate::message::{MESSAGE_CONTENT_TYPE, MessagePayload};
 use crate::space::{
     ChannelKind, Permission, SPACE_MESSAGE_CONTENT_TYPE, SpaceMessage, SpaceMessageRecord,
 };
@@ -71,15 +72,37 @@ pub async fn send_message(
     body: &str,
     relay_override: Option<&str>,
 ) -> Result<SendOutcome> {
+    send_message_with_reply(vault, contact, body, None, relay_override).await
+}
+
+/// Send a message that may quote another message as reply context.
+///
+/// Plain messages keep the v0.3 `text/plain` envelope content type. A reply
+/// carries a versioned JSON payload inside the same encrypted envelope, so the
+/// relay still learns nothing about the reply relationship.
+pub async fn send_message_with_reply(
+    vault: &Vault,
+    contact: &Contact,
+    body: &str,
+    reply_to: Option<Uuid>,
+    relay_override: Option<&str>,
+) -> Result<SendOutcome> {
     let body = body.trim_end();
-    let envelope = Envelope::seal(vault.identity(), contact, body)?;
+    let (sealed_body, content_type) = if reply_to.is_some() {
+        let payload = MessagePayload::new(body, reply_to)?;
+        (payload.to_json()?, MESSAGE_CONTENT_TYPE)
+    } else {
+        (body.to_string(), "text/plain; charset=utf-8")
+    };
+    let envelope = Envelope::seal_with_type(vault.identity(), contact, &sealed_body, content_type)?;
     let relay_url = relay_override
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or(&contact.relay_url)
         .to_string();
 
-    let mut message = vault.insert_outgoing(contact, body, &envelope, "queued")?;
+    let mut message =
+        vault.insert_outgoing_with_reply(contact, body, &envelope, "queued", reply_to)?;
     vault.enqueue_outbox(&envelope, &relay_url)?;
 
     let error = match RelayClient::new(&relay_url) {
@@ -135,7 +158,9 @@ pub async fn send_file(
     let client = RelayClient::new(&relay_url)?;
     let blob_id = Uuid::new_v4().to_string();
     let sealed = seal_file(&blob_id, name, mime, bytes, &relay_url)?;
-    client.put_blob(&blob_id, sealed.ciphertext).await?;
+    client
+        .put_blob(vault.identity(), &blob_id, sealed.ciphertext)
+        .await?;
 
     let body = sealed.payload.to_json()?;
     let envelope = Envelope::seal_with_type(vault.identity(), contact, &body, FILE_CONTENT_TYPE)?;
@@ -253,6 +278,7 @@ pub async fn send_space_message(
                 }
             },
             Err(error) => {
+                let _ = vault.mark_outbox_failed(envelope.id(), &error.to_string());
                 queued += 1;
                 errors.push(format!("{}: {error}", member.display_name));
             }
@@ -309,9 +335,16 @@ pub async fn sync_vault(vault: &Vault) -> Result<SyncReport> {
         for envelope in envelopes {
             match envelope.open(&identity) {
                 Ok(body) => pending.push((envelope, body)),
-                Err(error) => report
-                    .errors
-                    .push(format!("could not decrypt message: {error}")),
+                Err(error) => {
+                    // A verified envelope addressed to us that cannot be
+                    // decrypted would otherwise be re-fetched forever and
+                    // poison every later sync. Quarantine it by acknowledging
+                    // it while surfacing the error to the caller.
+                    report
+                        .errors
+                        .push(format!("could not decrypt message: {error}"));
+                    ack_ids.push(envelope.id().to_string());
+                }
             }
         }
         for (envelope, body) in pending {
@@ -341,6 +374,7 @@ pub async fn sync_vault(vault: &Vault) -> Result<SyncReport> {
         let envelope = match Envelope::from_json(&item.envelope_json) {
             Ok(envelope) => envelope,
             Err(error) => {
+                let _ = vault.mark_outbox_abandoned(item.id, &error.to_string());
                 report
                     .errors
                     .push(format!("invalid queued envelope: {error}"));
@@ -350,6 +384,7 @@ pub async fn sync_vault(vault: &Vault) -> Result<SyncReport> {
         let client = match RelayClient::new(&item.relay_url) {
             Ok(client) => client,
             Err(error) => {
+                let _ = vault.mark_outbox_failed(item.id, &error.to_string());
                 report.errors.push(format!("{}: {error}", item.relay_url));
                 continue;
             }

@@ -2,6 +2,65 @@
 
 All notable changes to InTouch are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic versioning for releases, with blueprint-aligned product milestones (v0.01, v0.02, …).
 
+## [0.4.0] — 2026-12-31
+
+Product milestone: **InTouch v0.4 — Trust Spine**.
+
+### Added
+
+- **Protocol v2 seams** — protocol descriptor, capability negotiation, canonical JSON
+  signing helpers and transport-agnostic `MessageTransport`, `DirectoryDiscovery` and
+  `SpaceStore` ports. Relay HTTP remains the current adapter.
+- **Signed relay writes** — blob uploads and short-link creation require Ed25519
+  authorization records bound to the payload/digest, identity, timestamp, expiry and a
+  single-use nonce. The relay verifies signatures and applies per-identity rate limits
+  before writing.
+- **Directory record v2** — canonical JSON signing covers `updated_at` with future
+  timestamp rejection; v1 records remain verifiable read-only.
+- **Structured direct messages** — optional reply context travels inside the encrypted
+  `application/intouch-message+json` payload; plain messages keep the v1 text content
+  type for older clients.
+- **Hardened Space ingestion** — sender binding to the signed envelope, role/channel
+  and archived checks, announcement permissions, authenticated timestamps and member
+  display names.
+- **Delivery discipline** — outbox exponential backoff, max-attempt failure, abandoned
+  invalid envelopes and sync acknowledgement/quarantine of verified undecryptable
+  envelopes.
+- **Schema v3 migration** — additive message `reply_to` and outbox `next_attempt_at`
+  columns, future-schema rejection, and vault-file KDF identifier/version validation.
+- **Conversation rebuild** — persistent drafts, in-thread search with highlighting,
+  reply previews, date separators and grouping, scroll-to-latest, delivery/queued/
+  failed metadata, copy/reply/delete actions, quick emoji tray, jumbo emoji messages,
+  refined attachments and new on-device vector glyphs.
+- **Space composer parity** — emoji tray, jumbo emoji rendering and explicit failed or
+  queued delivery text in Space channels.
+- **Local-only message delete** through core, JNI and the Android UI.
+
+### Changed
+
+- Workspace and Android version `0.4.0` (versionCode 4).
+- Protocol version is `2`; envelope and invitation wire versions remain `1`.
+- Android conversation and Space screens share the refreshed composer behaviour and
+  icon system without adding `material-icons-extended`.
+
+### Security
+
+- Anonymous blob uploads and unsigned short-link creation are rejected by the relay.
+- Relay write endpoints are rate-limited per identity; fetch/ack keep replay protection.
+- Space payload fields can no longer spoof sender identity or timestamps against the
+  signed envelope.
+- Outbox and sync no longer retry poison envelopes indefinitely, and invalid queued
+  envelopes surface as failed local messages.
+
+### Known limitations
+
+- No OpenMLS, iroh, PKARR/DHT or double-ratchet adapter ships in this release; the
+  ports and protocol negotiation are ready for them.
+- Durable per-message reaction records are not stored yet; emoji are sent as content.
+- Full Android Gradle compilation was not available in the build environment used for
+  this change set; Kotlin changes were statically reviewed against the existing
+  Compose Material 3 usage.
+
 ## [0.3.0] — 2026-12-11
 
 Product milestone: **InTouch v0.3 — Ring 1 & Seamless Entry**.

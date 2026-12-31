@@ -1,5 +1,6 @@
 package agency.oneorigin.intouch.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -83,6 +84,12 @@ import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+
+private val spaceQuickEmojis = listOf(
+    "😊", "😂", "❤️", "🙏", "👍", "🔥", "✨", "😍",
+    "🤝", "🎉", "😅", "🙌", "👀", "💯", "🌱", "🔒",
+    "💬", "🤔", "😌", "🥳", "😇", "💚", "📎", "✅",
+)
 
 private val eventInputFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 private val eventLabelFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE d MMM · HH:mm")
@@ -492,6 +499,7 @@ private fun SpaceThread(
     modifier: Modifier = Modifier,
 ) {
     var draft by rememberSaveable(channel.id) { mutableStateOf("") }
+    var emojiOpen by rememberSaveable(channel.id) { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(messages.size, channel.id) {
@@ -535,59 +543,110 @@ private fun SpaceThread(
             tonalElevation = 0.dp,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(
-                modifier = Modifier
+            Column(
+                Modifier
                     .fillMaxWidth()
                     .imePadding()
-                    .navigationBarsPadding()
-                    .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.Bottom,
+                    .navigationBarsPadding(),
             ) {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    placeholder = {
-                        Text(
-                            if (channel.kind == ChannelKind.Announcement) {
-                                "Announce to ${channel.name}"
-                            } else {
-                                "Message ${channel.name}"
-                            },
-                        )
-                    },
-                    maxLines = 5,
-                    shape = RoundedCornerShape(22.dp),
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(8.dp))
-                val canSend = draft.trim().isNotEmpty() && !busy
-                IconButton(
-                    onClick = {
-                        val body = draft
-                        draft = ""
-                        onSend(body) { draft = "" }
-                    },
-                    enabled = canSend,
+                AnimatedVisibility(visible = emojiOpen) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, top = 8.dp),
+                    ) {
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
+                        ) {
+                            items(spaceQuickEmojis) { emoji ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(CircleShape)
+                                        .clickable { draft += emoji },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(text = emoji, fontSize = 22.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (canSend) {
+                        .fillMaxWidth()
+                        .padding(start = 6.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    IconButton(
+                        onClick = { emojiOpen = !emojiOpen },
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    ) {
+                        Icon(
+                            imageVector = InTouchIcons.Mood,
+                            contentDescription = if (emojiOpen) "Close emoji picker" else "Add emoji",
+                            tint = if (emojiOpen) {
                                 MaterialTheme.colorScheme.primary
                             } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
+                                MaterialTheme.colorScheme.onSurfaceVariant
                             },
-                        ),
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = "Send",
-                        tint = if (canSend) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        placeholder = {
+                            Text(
+                                if (channel.kind == ChannelKind.Announcement) {
+                                    "Announce to ${channel.name}"
+                                } else {
+                                    "Message ${channel.name}"
+                                },
+                            )
                         },
+                        maxLines = 5,
+                        shape = RoundedCornerShape(22.dp),
+                        modifier = Modifier.weight(1f),
                     )
+                    Spacer(Modifier.width(8.dp))
+                    val canSend = draft.trim().isNotEmpty() && !busy
+                    IconButton(
+                        onClick = {
+                            val body = draft.trim()
+                            if (body.isNotEmpty()) {
+                                onSend(body) {
+                                    draft = ""
+                                    emojiOpen = false
+                                }
+                            }
+                        },
+                        enabled = canSend,
+                        modifier = Modifier
+                            .padding(bottom = 4.dp)
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (canSend) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                            ),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = "Send",
+                            tint = if (canSend) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -633,13 +692,21 @@ private fun SpaceMessageRow(message: SpaceMessage, selfName: String) {
             Column(Modifier.padding(horizontal = 14.dp, vertical = 9.dp)) {
                 Text(
                     text = message.body,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = if (isJumboEmoji(message.body)) {
+                        MaterialTheme.typography.headlineMedium.copy(
+                            lineHeight = 38.sp,
+                            fontSize = 30.sp,
+                        )
+                    } else {
+                        MaterialTheme.typography.bodyMedium
+                    },
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
                     text = buildString {
                         append(message.createdAt.relativeTimeLabel())
                         if (outgoing && message.status == "queued") append(" · queued")
+                        if (outgoing && message.status == "failed") append(" · failed")
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = if (outgoing) {

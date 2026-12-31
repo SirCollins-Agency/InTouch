@@ -49,6 +49,7 @@ data class AppState(
     val inviteLoading: Boolean = false,
     val spaceInvite: InviteCard? = null,
     val spaceInviteLoading: Boolean = false,
+    val drafts: Map<String, String> = emptyMap(),
     val banner: Banner? = null,
 ) {
     val activeContact: Contact?
@@ -202,6 +203,7 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
                     outboxCount = 0,
                     inviteCard = null,
                     spaceInvite = null,
+                    drafts = emptyMap(),
                     lastSynced = null,
                 )
             }
@@ -240,7 +242,20 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
         _state.update { it.copy(activePeerId = null) }
     }
 
-    fun send(peerId: String, body: String, onSent: () -> Unit) {
+    fun updateDraft(peerId: String, text: String) {
+        _state.update { state ->
+            val drafts = state.drafts.toMutableMap()
+            if (text.isEmpty()) drafts.remove(peerId) else drafts[peerId] = text
+            state.copy(drafts = drafts)
+        }
+    }
+
+    fun send(
+        peerId: String,
+        body: String,
+        replyTo: String? = null,
+        onSent: () -> Unit,
+    ) {
         val trimmed = body.trim()
         if (trimmed.isEmpty() || _state.value.busy) return
         _state.update { it.copy(busy = true) }
@@ -249,13 +264,16 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
                 api.call("send") {
                     put("peer_id", peerId)
                     put("body", trimmed)
+                    if (!replyTo.isNullOrBlank()) put("reply_to", replyTo)
                 }
             }.onSuccess { data ->
                 onSent()
                 val delivered = data.optBoolean("delivered", false)
                 val error = data.optString("error", "")
                 refreshNow()
-                _state.update { it.copy(busy = false) }
+                _state.update { state ->
+                    state.copy(busy = false, drafts = state.drafts - peerId)
+                }
                 if (delivered) {
                     banner("Delivered via relay.", Tone.Success)
                 } else {
@@ -265,6 +283,21 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
                         Tone.Info,
                     )
                 }
+            }.onFailure { fail(it) }
+        }
+    }
+
+    /** Remove a message from this device's vault (remote copies stay intact). */
+    fun deleteMessage(messageId: String, onDone: () -> Unit = {}) {
+        if (_state.value.busy) return
+        _state.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            runCatching {
+                api.call("delete_message") { put("id", messageId) }
+            }.onSuccess {
+                onDone()
+                refreshNow()
+                _state.update { it.copy(busy = false) }
             }.onFailure { fail(it) }
         }
     }

@@ -6,15 +6,20 @@
 //! identity before adding a contact. Listing is opt-in and can be withdrawn by
 //! publishing a newer record with `listed = false`.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::canonical::signing_bytes;
 use crate::crypto::{self, verifying_key_from_b64};
 use crate::error::{Error, Result};
 use crate::identity::{Identity, validate_handle};
 use crate::invite::Contact;
 
-pub const DIRECTORY_VERSION: u32 = 1;
+/// Current directory record version. Version 2 signs the canonical JSON form
+/// including `updated_at`; version 1 records are still accepted for migration.
+pub const DIRECTORY_VERSION: u32 = 2;
+const LEGACY_DIRECTORY_VERSION: u32 = 1;
+const DIRECTORY_DOMAIN_V2: &str = "intouch.directory.v2";
 
 /// One signed public handle record.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -52,19 +57,38 @@ impl DirectoryRecord {
     }
 
     /// Canonical bytes covered by the signature.
+    ///
+    /// Version 2 covers every mutable field including `updated_at` and uses
+    /// deterministic canonical JSON, so re-signing is independent of field
+    /// order or serializer whitespace. The legacy v1 layout is retained only
+    /// to verify already-published records.
     pub fn signing_bytes(&self) -> Vec<u8> {
-        format!(
-            "intouch.directory.v1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
-            self.version,
-            self.handle,
-            self.identity_id,
-            self.display_name,
-            self.signing_key,
-            self.encryption_key,
-            self.relay_url,
-            self.listed,
-        )
-        .into_bytes()
+        if self.version == LEGACY_DIRECTORY_VERSION {
+            return format!(
+                "intouch.directory.v1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                self.version,
+                self.handle,
+                self.identity_id,
+                self.display_name,
+                self.signing_key,
+                self.encryption_key,
+                self.relay_url,
+                self.listed,
+            )
+            .into_bytes();
+        }
+        let document = serde_json::json!({
+            "version": self.version,
+            "handle": self.handle,
+            "identity_id": self.identity_id,
+            "display_name": self.display_name,
+            "signing_key": self.signing_key,
+            "encryption_key": self.encryption_key,
+            "relay_url": self.relay_url,
+            "listed": self.listed,
+            "updated_at": self.updated_at,
+        });
+        signing_bytes(DIRECTORY_DOMAIN_V2, &document)
     }
 
     pub fn sign(&mut self, identity: &Identity) -> Result<()> {
@@ -79,8 +103,14 @@ impl DirectoryRecord {
 
     /// Verify the self-certifying identity, handle and signature.
     pub fn verify(&self) -> Result<()> {
-        if self.version != DIRECTORY_VERSION {
+        if !matches!(self.version, LEGACY_DIRECTORY_VERSION | DIRECTORY_VERSION) {
             return Err(Error::UnsupportedVersion(self.version));
+        }
+        if self.version == DIRECTORY_VERSION && self.updated_at > Utc::now() + Duration::minutes(10)
+        {
+            return Err(Error::InvalidProfile(
+                "directory record timestamp is in the future".into(),
+            ));
         }
         if self.handle != validate_handle(&self.handle)? {
             return Err(Error::InvalidHandle(
@@ -155,5 +185,26 @@ mod tests {
         record.sign(&identity).expect("sign");
         record.display_name = "Someone Else".into();
         assert!(record.verify().is_err());
+    }
+
+    #[test]
+    fn updated_at_is_covered_by_the_signature() {
+        let identity = Identity::new("ada", "Ada Lovelace").expect("identity");
+        let mut record =
+            DirectoryRecord::new(&identity, "https://relay.example", true).expect("record");
+        record.sign(&identity).expect("sign");
+        record.updated_at += Duration::seconds(1);
+        assert!(record.verify().is_err());
+    }
+
+    #[test]
+    fn legacy_v1_records_still_verify() {
+        let identity = Identity::new("ada", "Ada Lovelace").expect("identity");
+        let mut record =
+            DirectoryRecord::new(&identity, "https://relay.example", true).expect("record");
+        record.version = LEGACY_DIRECTORY_VERSION;
+        let legacy_bytes = record.signing_bytes();
+        record.signature = crypto::sign_bytes(identity.signing_key(), &legacy_bytes);
+        record.verify().expect("legacy record");
     }
 }

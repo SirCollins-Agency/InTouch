@@ -19,7 +19,10 @@ use crate::space::{
 };
 
 pub const MIN_PASSPHRASE_LEN: usize = 8;
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
+const MAX_OUTBOX_ATTEMPTS: i64 = 20;
+const OUTBOX_BASE_BACKOFF_SECONDS: i64 = 5;
+const OUTBOX_MAX_BACKOFF_SECONDS: i64 = 3600;
 
 /// Direction of a stored message relative to the local identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +52,8 @@ pub struct StoredMessage {
     pub body: String,
     pub created_at: DateTime<Utc>,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub envelope_json: Option<String>,
 }
@@ -120,6 +125,7 @@ impl Vault {
             let key = derive_vault_key(passphrase, &salt)?;
             let conn = open_connection(&vault_paths.database_file(), &key, true)?;
             initialise_schema(&conn)?;
+            migrate_schema(&conn)?;
             insert_identity(&conn, &identity)?;
             conn.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('relay_url', ?1)",
@@ -151,6 +157,8 @@ impl Vault {
         let salt = vault_file.salt_bytes()?;
         let key = derive_vault_key(passphrase, &salt)?;
         let conn = open_connection(&paths.database_file(), &key, false)?;
+        initialise_schema(&conn)?;
+        migrate_schema(&conn)?;
         let identity = load_identity(&conn)?;
         Ok(Self {
             conn,
@@ -177,6 +185,8 @@ impl Vault {
             .try_into()
             .map_err(|_| Error::Vault("vault key must be exactly 32 bytes".into()))?;
         let conn = open_connection(&paths.database_file(), &key, false)?;
+        initialise_schema(&conn)?;
+        migrate_schema(&conn)?;
         let identity = load_identity(&conn)?;
         Ok(Self {
             conn,
@@ -438,7 +448,12 @@ impl Vault {
     /// Route a decrypted envelope into either the direct inbox or a Space.
     pub fn ingest_incoming(&self, envelope: &Envelope, body: &str) -> Result<IngestOutcome> {
         if envelope.content_type() != SPACE_MESSAGE_CONTENT_TYPE {
-            return Ok(IngestOutcome::Direct(self.insert_incoming(envelope, body)?));
+            let decoded = crate::message::decode_direct_message(envelope.content_type(), body)?;
+            return Ok(IngestOutcome::Direct(self.insert_incoming_with_reply(
+                envelope,
+                &decoded.body,
+                decoded.reply_to,
+            )?));
         }
         let payload = SpaceMessage::from_json(body)?;
         let Some(mut space) = self.load_space(&payload.space_id)? else {
@@ -447,28 +462,48 @@ impl Vault {
                 payload.space_id
             )));
         };
-        if !space.is_member(envelope.sender_id()) {
+        // The encrypted envelope signature binds the sender identity. Never
+        // trust the self-declared sender/time fields in the inner payload.
+        if payload.sender_id != *envelope.sender_id() {
             return Err(Error::PermissionDenied(
-                "a non-member tried to post in this Space".into(),
+                "Space payload sender does not match the signed envelope".into(),
             ));
         }
-        if !space
+        if payload.sent_at > Utc::now() + chrono::Duration::minutes(10) {
+            return Err(Error::InvalidEnvelope(
+                "Space message timestamp is in the future".into(),
+            ));
+        }
+        let role = space.require(envelope.sender_id(), crate::space::Permission::SendMessages)?;
+        let channel = space
             .channels
             .iter()
-            .any(|channel| channel.id == payload.channel_id)
-        {
-            return Err(Error::NotFound("Space channel not found".into()));
+            .find(|channel| channel.id == payload.channel_id)
+            .ok_or_else(|| Error::NotFound("Space channel not found".into()))?;
+        if channel.archived {
+            return Err(Error::PermissionDenied("this channel is archived".into()));
         }
+        if channel.kind == crate::space::ChannelKind::Announcement && !role.can_announce() {
+            return Err(Error::PermissionDenied(
+                "only moderators and admins can post announcements".into(),
+            ));
+        }
+        let sender_name = space
+            .members
+            .iter()
+            .find(|member| &member.id == envelope.sender_id())
+            .map(|member| member.display_name.clone())
+            .unwrap_or_else(|| payload.sender_name.clone());
         space.touch_member(envelope.sender_id());
         self.save_space(&space)?;
         let record = SpaceMessageRecord {
             id: envelope.id(),
             space_id: payload.space_id,
             channel_id: payload.channel_id,
-            sender_id: payload.sender_id,
-            sender_name: payload.sender_name,
+            sender_id: envelope.sender_id().clone(),
+            sender_name,
             body: payload.body,
-            created_at: payload.sent_at,
+            created_at: envelope.created_at(),
             direction: "in".into(),
             status: "received".into(),
             envelope_json: Some(envelope.to_json()?),
@@ -568,12 +603,23 @@ impl Vault {
         envelope: &Envelope,
         status: &str,
     ) -> Result<StoredMessage> {
+        self.insert_outgoing_with_reply(contact, body, envelope, status, None)
+    }
+
+    pub fn insert_outgoing_with_reply(
+        &self,
+        contact: &Contact,
+        body: &str,
+        envelope: &Envelope,
+        status: &str,
+        reply_to: Option<Uuid>,
+    ) -> Result<StoredMessage> {
         let envelope_json = envelope.to_json()?;
         self.conn.execute(
             "INSERT OR REPLACE INTO messages (
                 id, peer_id, peer_handle, direction, body, created_at,
-                status, envelope_json
-             ) VALUES (?1, ?2, ?3, 'out', ?4, ?5, ?6, ?7)",
+                status, reply_to, envelope_json
+             ) VALUES (?1, ?2, ?3, 'out', ?4, ?5, ?6, ?7, ?8)",
             params![
                 envelope.id().to_string(),
                 contact.id.as_str(),
@@ -581,6 +627,7 @@ impl Vault {
                 body,
                 envelope.created_at().to_rfc3339(),
                 status,
+                reply_to.map(|id| id.to_string()),
                 envelope_json,
             ],
         )?;
@@ -592,24 +639,36 @@ impl Vault {
             body: body.to_string(),
             created_at: envelope.created_at(),
             status: status.to_string(),
+            reply_to,
             envelope_json: Some(envelope_json),
         })
     }
 
     /// Store an incoming message, returning false when it is a duplicate.
     pub fn insert_incoming(&self, envelope: &Envelope, body: &str) -> Result<bool> {
+        self.insert_incoming_with_reply(envelope, body, None)
+    }
+
+    /// Store an incoming message with optional reply context.
+    pub fn insert_incoming_with_reply(
+        &self,
+        envelope: &Envelope,
+        body: &str,
+        reply_to: Option<Uuid>,
+    ) -> Result<bool> {
         let envelope_json = envelope.to_json()?;
         let changed = self.conn.execute(
             "INSERT OR IGNORE INTO messages (
                 id, peer_id, peer_handle, direction, body, created_at,
-                status, envelope_json
-             ) VALUES (?1, ?2, ?3, 'in', ?4, ?5, 'received', ?6)",
+                status, reply_to, envelope_json
+             ) VALUES (?1, ?2, ?3, 'in', ?4, ?5, 'received', ?6, ?7)",
             params![
                 envelope.id().to_string(),
                 envelope.sender_id().as_str(),
                 envelope.sender_handle(),
                 body,
                 envelope.created_at().to_rfc3339(),
+                reply_to.map(|id| id.to_string()),
                 envelope_json,
             ],
         )?;
@@ -622,7 +681,7 @@ impl Vault {
         if let Some(peer_id) = peer_id {
             let mut statement = self.conn.prepare(
                 "SELECT id, peer_id, peer_handle, direction, body, created_at,
-                        status, envelope_json
+                        status, envelope_json, reply_to
                  FROM messages
                  WHERE peer_id = ?1
                  ORDER BY created_at ASC, rowid ASC
@@ -635,7 +694,7 @@ impl Vault {
         } else {
             let mut statement = self.conn.prepare(
                 "SELECT id, peer_id, peer_handle, direction, body, created_at,
-                        status, envelope_json
+                        status, envelope_json, reply_to
                  FROM messages
                  ORDER BY created_at ASC, rowid ASC
                  LIMIT ?1",
@@ -665,11 +724,15 @@ impl Vault {
 
     pub fn outbox_items(&self, limit: usize) -> Result<Vec<OutboxItem>> {
         let limit = limit.clamp(1, 1000) as i64;
+        let now = Utc::now().to_rfc3339();
         let mut statement = self.conn.prepare(
             "SELECT id, envelope_json, relay_url, created_at, attempts, last_error
-             FROM outbox ORDER BY created_at ASC LIMIT ?1",
+             FROM outbox
+             WHERE attempts < ?1
+               AND (next_attempt_at IS NULL OR next_attempt_at <= ?2)
+             ORDER BY created_at ASC LIMIT ?3",
         )?;
-        let rows = statement.query_map(params![limit], |row| {
+        let rows = statement.query_map(params![MAX_OUTBOX_ATTEMPTS, now, limit], |row| {
             let id: String = row.get(0)?;
             let created_at: String = row.get(3)?;
             Ok(OutboxItem {
@@ -714,17 +777,65 @@ impl Vault {
     }
 
     pub fn mark_outbox_failed(&self, id: Uuid, error: &str) -> Result<()> {
+        let current: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT attempts FROM outbox WHERE id = ?1",
+                params![id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(current) = current else {
+            return Ok(());
+        };
+        let attempts = current + 1;
+        if attempts >= MAX_OUTBOX_ATTEMPTS {
+            self.conn
+                .execute("DELETE FROM outbox WHERE id = ?1", params![id.to_string()])?;
+            self.conn.execute(
+                "UPDATE messages SET status = 'failed' WHERE id = ?1",
+                params![id.to_string()],
+            )?;
+            return Ok(());
+        }
+        let exponent = attempts.clamp(1, 12) as u32;
+        let delay = OUTBOX_BASE_BACKOFF_SECONDS
+            .saturating_mul(1i64 << exponent)
+            .min(OUTBOX_MAX_BACKOFF_SECONDS);
+        let next_attempt_at = (Utc::now() + chrono::Duration::seconds(delay)).to_rfc3339();
         self.conn.execute(
             "UPDATE outbox
-             SET attempts = attempts + 1, last_error = ?1
-             WHERE id = ?2",
-            params![error, id.to_string()],
+             SET attempts = ?1, last_error = ?2, next_attempt_at = ?3
+             WHERE id = ?4",
+            params![attempts, error, next_attempt_at, id.to_string()],
         )?;
         self.conn.execute(
             "UPDATE messages SET status = 'queued' WHERE id = ?1",
             params![id.to_string()],
         )?;
         Ok(())
+    }
+
+    /// Permanently give up on a queued envelope that can never be retried.
+    pub fn mark_outbox_abandoned(&self, id: Uuid, _error: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM outbox WHERE id = ?1", params![id.to_string()])?;
+        self.conn.execute(
+            "UPDATE messages SET status = 'failed' WHERE id = ?1",
+            params![id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Remove a message from the local vault only. Remote copies are untouched.
+    pub fn delete_message(&self, id: Uuid) -> Result<bool> {
+        self.conn
+            .execute("DELETE FROM outbox WHERE id = ?1", params![id.to_string()])?;
+        let changed = self.conn.execute(
+            "DELETE FROM messages WHERE id = ?1",
+            params![id.to_string()],
+        )?;
+        Ok(changed > 0)
     }
 
     pub fn export_json(&self) -> Result<String> {
@@ -807,6 +918,7 @@ fn initialise_schema(conn: &Connection) -> Result<()> {
              body TEXT NOT NULL,
              created_at TEXT NOT NULL,
              status TEXT NOT NULL,
+             reply_to TEXT,
              envelope_json TEXT
          );
          CREATE INDEX IF NOT EXISTS messages_peer_time
@@ -817,7 +929,8 @@ fn initialise_schema(conn: &Connection) -> Result<()> {
              relay_url TEXT NOT NULL,
              created_at TEXT NOT NULL,
              attempts INTEGER NOT NULL DEFAULT 0,
-             last_error TEXT
+             last_error TEXT,
+             next_attempt_at TEXT
          );
          CREATE TABLE IF NOT EXISTS spaces (
              id TEXT PRIMARY KEY,
@@ -840,10 +953,57 @@ fn initialise_schema(conn: &Connection) -> Result<()> {
          );
          CREATE INDEX IF NOT EXISTS space_messages_channel_time
              ON space_messages (space_id, channel_id, created_at);
-         PRAGMA user_version = 2;
          COMMIT;",
     )?;
     Ok(())
+}
+
+fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    let mut statement = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+    for name in rows {
+        if name? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Bring an existing encrypted vault up to the current schema.
+///
+/// Migrations are additive and idempotent so a crash between `ALTER TABLE` and
+/// the `user_version` bump simply re-checks the column on the next open.
+fn migrate_schema(conn: &Connection) -> Result<()> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version > SCHEMA_VERSION {
+        return Err(Error::Vault(format!(
+            "vault schema {version} is newer than this app supports ({SCHEMA_VERSION})"
+        )));
+    }
+    if version == SCHEMA_VERSION && column_exists(conn, "messages", "reply_to")? {
+        return Ok(());
+    }
+    conn.execute_batch("BEGIN IMMEDIATE;")?;
+    let result = (|| -> Result<()> {
+        if !column_exists(conn, "messages", "reply_to")? {
+            conn.execute_batch("ALTER TABLE messages ADD COLUMN reply_to TEXT;")?;
+        }
+        if !column_exists(conn, "outbox", "next_attempt_at")? {
+            conn.execute_batch("ALTER TABLE outbox ADD COLUMN next_attempt_at TEXT;")?;
+        }
+        conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            conn.execute_batch("COMMIT;")?;
+            Ok(())
+        }
+        Err(error) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            Err(error)
+        }
+    }
 }
 
 fn insert_identity(conn: &Connection, identity: &Identity) -> Result<()> {
@@ -960,6 +1120,19 @@ fn row_to_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredMessage> {
         })?,
         status: row.get(6)?,
         envelope_json: row.get(7)?,
+        reply_to: row
+            .get::<_, Option<String>>(8)?
+            .filter(|value| !value.is_empty())
+            .map(|value| {
+                Uuid::parse_str(&value).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        8,
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })
+            })
+            .transpose()?,
     })
 }
 
@@ -1067,6 +1240,33 @@ mod tests {
             Vault::open_with_key(paths, &key[..16]),
             Err(Error::Vault(_))
         ));
+    }
+
+    #[test]
+    fn reply_context_round_trips_and_local_delete_removes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        let alice_vault = Vault::create(paths, "correct horse battery", "alice", "Alice").unwrap();
+        let bob = Identity::new("bob", "Bob").unwrap();
+        let invite = Invite::create(&bob, "http://127.0.0.1:8788", 24).unwrap();
+        let alice_contact = invite.contact().unwrap();
+        let reply_id = Uuid::new_v4();
+        let payload = crate::message::MessagePayload::new("Replying", Some(reply_id)).unwrap();
+        let envelope = Envelope::seal_with_type(
+            &bob,
+            &alice_contact,
+            &payload.to_json().unwrap(),
+            crate::message::MESSAGE_CONTENT_TYPE,
+        )
+        .unwrap();
+        assert!(matches!(
+            alice_vault.ingest_incoming(&envelope, &payload.to_json().unwrap()),
+            Ok(IngestOutcome::Direct(true))
+        ));
+        let stored = alice_vault.list_messages(None, 10).unwrap();
+        assert_eq!(stored[0].reply_to, Some(reply_id));
+        assert!(alice_vault.delete_message(stored[0].id).unwrap());
+        assert!(alice_vault.list_messages(None, 10).unwrap().is_empty());
     }
 
     #[test]

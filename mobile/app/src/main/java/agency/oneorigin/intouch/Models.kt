@@ -85,9 +85,11 @@ data class Message(
     val createdAt: Instant,
     val status: String,
     val file: FileAttachment? = null,
+    val replyTo: String? = null,
 ) {
     val outgoing: Boolean get() = direction == Direction.Out
     val queued: Boolean get() = outgoing && status == "queued"
+    val failed: Boolean get() = outgoing && status == "failed"
     val text: String get() = file?.name ?: body
 }
 
@@ -378,6 +380,7 @@ fun JSONObject.toMessage(): Message {
         createdAt = parseInstant(optString("created_at")),
         status = optString("status", "sent"),
         file = file,
+        replyTo = optString("reply_to").takeIf { it.isNotBlank() && it != "null" },
     )
 }
 

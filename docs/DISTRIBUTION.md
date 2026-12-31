@@ -1,6 +1,6 @@
-# InTouch v0.3 — Distribution
+# InTouch v0.4 — Distribution
 
-This document describes how InTouch v0.3 is built, packaged, verified and installed.
+This document describes how InTouch v0.4 is built, packaged, verified and installed.
 
 ## Artifacts
 
@@ -8,9 +8,8 @@ This document describes how InTouch v0.3 is built, packaged, verified and instal
 |---|---|---|
 | `intouch-<target>.tar.gz` | GitHub Release | `intouch`, `intouch-relay`, `.sha256` |
 | `intouch-x86_64-pc-windows-msvc.zip` | GitHub Release | `intouch.exe`, `intouch-relay.exe`, `.sha256` |
-| `InTouch-v0.3.0-android.apk` | GitHub Release | Native Android app, dual-ABI (arm64-v8a + armeabi-v7a), Android 8.0+, signed with the InTouch distribution key. Built by the release CI. |
-| `InTouch-v0.3.0-android-arm64.apk` | GitHub Release | Smaller arm64-v8a-only build of the same app, signed with the same key; built locally for the immediate release. |
-| `ghcr.io/sircollins-agency/intouch-relay` | GHCR | Relay container (tag `v0.3.0`, `latest`) |
+| `InTouch-v0.4.0-android.apk` | GitHub Release | Native Android app, dual-ABI (arm64-v8a + armeabi-v7a), Android 8.0+, signed with the InTouch distribution key. Built by the release CI. |
+| `ghcr.io/sircollins-agency/intouch-relay` | GHCR | Relay container (tag `v0.4.0`, `latest`) |
 | `site/index.html` | GitHub Pages | Download page with install and verification steps |
 | Source archive | GitHub | Auto-generated per tag |
 
@@ -29,7 +28,7 @@ The Linux release is built on the oldest current GitHub-hosted Ubuntu image. The
 |---|---|
 | Minimum Android | 8.0 (API 26) |
 | Target Android | 16 (API 36) |
-| CPU | 64-bit (arm64-v8a) and 32-bit (armeabi-v7a) ARM. The universal v0.3.0 APK packs both ABIs (CI-built); a smaller arm64-only APK is also attached. |
+| CPU | 64-bit (arm64-v8a) and 32-bit (armeabi-v7a) ARM. The v0.4.0 APK packs both ABIs (CI-built). |
 | Memory | Runs on 4 GB devices: no `largeHeap`, no background service, and the vault snapshot is capped at 500 conversations/messages with 200-message threads |
 | Storage | ~12–20 MB installed plus the vault, which grows with message history |
 | Google Play | Not required — sideload the signed APK |
@@ -53,14 +52,14 @@ on the free plan and private Pages requires a paid tier.
 
 ## Release process
 
-1. Update `CHANGELOG.md` and `docs/releases/v0.3.0.md`.
+1. Update `CHANGELOG.md` and `docs/releases/v0.4.0.md`.
 2. Confirm `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace --all-targets` pass.
 3. Commit, then tag:
    ```sh
-   git tag -a v0.3.0 -m "InTouch v0.3"
+   git tag -a v0.4.0 -m "InTouch v0.4"
    git push origin main --tags
    ```
-4. `.github/workflows/release.yml` builds the matrix, uploads artifacts and publishes the GitHub Release using `docs/releases/v0.3.0.md` as the body.
+4. `.github/workflows/release.yml` builds the matrix, uploads artifacts and publishes the GitHub Release using `docs/releases/v0.4.0.md` as the body.
 5. `.github/workflows/container.yml` publishes the relay image to GHCR.
 6. Verify the release assets and `sha256` files, then install from a clean machine.
 
@@ -82,7 +81,7 @@ Environment variables:
 | Variable | Default | Purpose |
 |---|---|---|
 | `INTOUCH_REPO` | `SirCollins-Agency/InTouch` | Owner/repo to install from |
-| `INTOUCH_VERSION` | `latest` | Tag such as `v0.3.0` |
+| `INTOUCH_VERSION` | `latest` | Tag such as `v0.4.0` |
 | `INTOUCH_INSTALL_DIR` | `$HOME/.local/bin` | Install destination |
 | `GITHUB_TOKEN` | unset | Authentication for private releases |
 
@@ -94,7 +93,7 @@ The installer picks the archive for the current platform, verifies the SHA-256 c
 docker run --rm -p 8788:8788 \
   -v intouch-relay-data:/data \
   --name intouch-relay \
-  ghcr.io/sircollins-agency/intouch-relay:v0.3.0
+  ghcr.io/sircollins-agency/intouch-relay:v0.4.0
 ```
 
 Or with Compose:
@@ -193,7 +192,7 @@ stable for the lifetime of the app, so it is safe to publish.
 bundle install
 bundle exec fastlane android test          # JVM unit tests
 bundle exec fastlane android build variant:release
-GITHUB_TOKEN=... bundle exec fastlane android release tag:v0.3.0
+GITHUB_TOKEN=... bundle exec fastlane android release tag:v0.4.0
 ```
 
 `build` compiles the APK, stages it in `dist/` with a `.sha256` file. `release` runs
@@ -213,10 +212,10 @@ curl -fsS https://api.github.com/repos/SirCollins-Agency/InTouch/releases/latest
 sha256sum -c intouch-x86_64-unknown-linux-gnu.tar.gz.sha256
 ```
 
-Container provenance can be checked with `docker buildx imagetools inspect ghcr.io/sircollins-agency/intouch-relay:v0.3.0`.
+Container provenance can be checked with `docker buildx imagetools inspect ghcr.io/sircollins-agency/intouch-relay:v0.4.0`.
 
 ## Rollback
 
 - Binaries are self-contained; keep the previous archive and reinstall it.
-- The relay schema is created with `CREATE TABLE IF NOT EXISTS` and has no destructive migrations in v0.1, v0.2 or v0.3, so an older relay binary can open a newer database unless a future migration says otherwise.
-- Vaults are forward-compatible across v0.1, v0.2 and v0.3; back up `vault.json` and `intouch.db` together before upgrading.
+- The relay schema is created with `CREATE TABLE IF NOT EXISTS` and has no destructive migrations in v0.1, v0.2, v0.3 or v0.4, so an older relay binary can open a newer database unless a future migration says otherwise.
+- Vaults are forward-compatible across v0.1, v0.2, v0.3 and v0.4; back up `vault.json` and `intouch.db` together before upgrading.

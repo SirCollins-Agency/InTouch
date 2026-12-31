@@ -1,13 +1,15 @@
-# InTouch v0.3 — Architecture
+# InTouch v0.4 — Architecture
 
-**Status:** Ring 0, Ring 1 core and Ring 2 surface implemented  
+**Status:** Ring 0, Ring 1 core and Ring 2 surface implemented; protocol v2 trust seams
 **Blueprint:** [InTouch Blueprint v0.0.1](BLUEPRINT.md)  
-**Release:** 0.3.0 (product milestone v0.3)
+**Release:** 0.4.0 (product milestone v0.4)
 
 ## 1. Scope
 
-v0.3 is the current InTouch milestone. It keeps the local-first, cryptographically
-verifiable core and adds the Ring 1 deliverables plus the Ring 2 coordination surface:
+v0.4 is the current InTouch milestone. It keeps the local-first, cryptographically
+verifiable core, signs the remaining shared relay writes, hardens Space ingestion and
+outbox delivery, and rebuilds the conversation surface around reply context, drafts and
+search:
 
 1. Create a personal Ed25519/X25519 identity.
 2. Store the identity, profile, contacts, messages and Spaces in a SQLCipher vault.
@@ -20,12 +22,26 @@ verifiable core and adds the Ring 1 deliverables plus the Ring 2 coordination su
 8. Queue envelopes at a store-and-forward relay, fetch, verify, decrypt and acknowledge.
 9. Run Spaces with roles, channels, announcements, events and resources.
 10. Use the same vault from a CLI or the native Android app (Rust core over JNI).
+11. Negotiate protocol version 2 and expose transport-agnostic ports for future
+    transport, discovery and group-protocol adapters.
 
-v0.3 deliberately does not claim to be the complete InTouch product. Direct iroh
+v0.4 deliberately does not claim to be the complete InTouch product. Direct iroh
 peer-to-peer transport, a true PKARR/DHT backend, MLS group messaging, voice/video,
 multi-device sync, an iOS client and the QVAC intelligence layer remain ahead. The
 architectural boundaries are designed so those capabilities can be added without
 replacing the identity, envelope or storage foundations.
+
+### Protocol v2 seams
+
+`intouch-core::protocol` exposes `ProtocolDescriptor`, `Capabilities`, and the
+`MessageTransport`, `DirectoryDiscovery` and `SpaceStore` ports. `RelayClient`
+implements the first two as compile-time adapters; the workflow and storage code depend
+on the domain types rather than transport details, so an iroh/QUIC or PKARR adapter can
+be added later. Relay descriptors advertising a protocol version newer than this build
+are rejected. `intouch-core::canonical` provides deterministic sorted-key JSON and
+domain-separated signing bytes; `intouch-core::relay_auth` defines signed blob-upload
+and short-link authorization records. Envelope and invitation wire versions remain `1`,
+so v0.3 peers and relays keep working.
 
 ## 2. System shape
 
@@ -159,7 +175,7 @@ A message is an opaque, signed envelope:
 5. Re-derive the AEAD key and verify/decrypt the ciphertext.
 6. Deduplicate by envelope UUID before storing.
 
-Per-message ephemeral keys provide limited forward secrecy against later compromise of the ephemeral secret, but the recipient's static X25519 key is long-lived. v0.3 does not yet implement a double ratchet, MLS or post-compromise security. Those are Ring 2 requirements.
+Per-message ephemeral keys provide limited forward secrecy against later compromise of the ephemeral secret, but the recipient's static X25519 key is long-lived. v0.4 does not yet implement a double ratchet, MLS or post-compromise security. Those are Ring 2 requirements.
 
 ## 7. Local vault
 
@@ -167,9 +183,15 @@ Per-message ephemeral keys provide limited forward secrecy against later comprom
 
 - `identity` — one local identity, including encrypted secret keys.
 - `contacts` — verified contact profiles and their advertised relay.
-- `messages` — plaintext bodies and envelope metadata, protected by SQLCipher.
-- `outbox` — encrypted envelopes pending delivery.
+- `messages` — plaintext bodies, optional reply context and envelope metadata, protected by SQLCipher.
+- `outbox` — encrypted envelopes pending delivery, with attempts, last error and next-attempt scheduling.
+- `spaces` / `space_messages` — Space definitions and per-channel history.
 - `meta` — schema and relay configuration.
+
+Schema migrations are additive and idempotent (current schema version `3`, adding
+`messages.reply_to` and `outbox.next_attempt_at` from older vaults); a vault written by
+a newer schema version is rejected rather than opened speculatively. `vault.json`
+records the KDF identifier and parameter version and rejects unknown values.
 
 The vault is local-first: reading messages, browsing contacts and composing envelopes work without a network. Delivery and synchronization require a reachable relay.
 
@@ -190,15 +212,25 @@ back to the passphrase.
 | `POST` | `/v1/envelopes` | Accept a signed envelope |
 | `POST` | `/v1/fetch` | Return envelopes for a signed fetch request |
 | `POST` | `/v1/ack` | Delete acknowledged envelope IDs |
-| `PUT` | `/v1/blobs/{id}` | Store one opaque encrypted file blob |
+| `POST` | `/v1/shorten` | Create a signed, expiring short link |
+| `GET` | `/v1/s/{code}` | Resolve a short link payload |
+| `PUT` | `/v1/blobs/{id}` | Store one opaque encrypted file blob (signed authorization) |
 | `GET` | `/v1/blobs/{id}` | Fetch a blob by its random identifier |
 | `PUT` | `/v1/users/{handle}` | Publish a signed handle record (first-come pin) |
 | `GET` | `/v1/users/{handle}` | Resolve the current signed record |
 
 Blobs are ciphertext only, expire after 30 days and are capped at 8 MiB by default.
-Handle records are signed `DirectoryRecord`s; the relay pins a new handle first-come,
-requires updates to come from the same identity and to be newer, and never inspects
-the profile. Posting requires a valid envelope signature. Fetch and acknowledgement requests are signed by the recipient's Ed25519 key, include a timestamp and nonce, and are protected against replay within a ten-minute window. The relay stores only the opaque JSON envelope; message contents are already encrypted.
+Blob uploads require an `x-intouch-blob-auth` Ed25519 authorization bound to the blob
+identifier, ciphertext digest and size, with a timestamp, expiry and single-use nonce;
+short-link creation sends a similarly signed `ShortenAuth` record. The relay verifies
+these before writing and applies per-identity rate limits to envelope, blob and
+short-link writes. Handle records are signed `DirectoryRecord`s (v2 canonical JSON or
+legacy v1); the relay pins a new handle first-come, requires updates to come from the
+same identity and to be newer, and never inspects the profile. Posting requires a valid
+envelope signature. Fetch and acknowledgement requests are signed by the recipient's
+Ed25519 key, include a timestamp and nonce, and are protected against replay within a
+ten-minute window. The relay stores only the opaque JSON envelope; message contents are
+already encrypted.
 
 ## 9. Clients
 
@@ -208,7 +240,7 @@ the profile. Posting requires a valid envelope signature. Fetch and acknowledgem
 
 ### Android (native)
 
-The v0.3 mobile client lives in `mobile/` and is a native Android app: Kotlin + Jetpack Compose (Material 3), no WebView and no web runtime. The Rust core is compiled as `libintouch_jni.so` and called through a single JNI `execute(json)` boundary; the UI never implements cryptography.
+The v0.4 mobile client lives in `mobile/` and is a native Android app: Kotlin + Jetpack Compose (Material 3), no WebView and no web runtime. The Rust core is compiled as `libintouch_jni.so` and called through a single JNI `execute(json)` boundary; the UI never implements cryptography.
 
 Design direction (real-world craft references, applied natively):
 - **Signal / WhatsApp** — conversation clarity, message-bubble legibility, obvious delivery/queued state, low-friction compose.
@@ -222,32 +254,35 @@ Argon2id + SQLCipher scheme as the CLI.
 First run shows three welcome slides and a one-time coach-mark tour; the tour anchors
 to live Home landmarks. The gate resumes the remembered identity, unlocks
 automatically through quick unlock when available, and otherwise asks for the
-passphrase. Conversations support encrypted file attachments through the system file
-picker; the recipient opens or saves them through a `FileProvider`. While the vault is
-unlocked the app polls quietly every 45 seconds and raises a local notification only
-when new messages arrive while it is in the background.
+passphrase. Conversations support persistent per-contact drafts, in-thread search,
+reply previews, delivery/queued/failed metadata, local-only delete, emoji trays and
+encrypted file attachments through the system file picker; the recipient opens or
+saves files through a `FileProvider`. Space channels share the emoji composer and
+jumbo-emoji presentation. While the vault is unlocked the app polls quietly every 45
+seconds and raises a local notification only when new messages arrive while it is in
+the background.
 
 ## 10. Deferred by design
 
 | Capability | Status | Intended ring |
 |---|---|---|
-| Direct iroh QUIC transport | Relay transport only | Ring 1 (deferred) |
-| PKARR / Mainline DHT discovery | Signed relay directory instead (opt-in) | Ring 1 (deferred) |
-| Encrypted file transfer | **v0.3** — 8 MiB sealed blobs | Ring 1 |
+| Direct iroh QUIC transport | Relay transport only; `MessageTransport` port ready | Ring 1 (deferred) |
+| PKARR / Mainline DHT discovery | Signed relay directory; `DirectoryDiscovery` port ready | Ring 1 (deferred) |
+| Encrypted file transfer | **v0.3** — 8 MiB sealed blobs; signed upload auth **v0.4** | Ring 1 |
 | Device management | Keystore quick unlock, device details, reset | Ring 1 |
 | Basic notifications | **v0.3** — foreground polling + local notification | Ring 1 |
 | Identity verification | **v0.3** — safety numbers; key export | Ring 1 |
-| MLS group messaging | Per-member envelope fan-out | Ring 2 |
+| MLS group messaging | Per-member envelope fan-out; `SpaceStore` port ready | Ring 2 |
 | Voice / video / broadcast | Modelled, not live | Ring 2 |
-| Spaces, roles, delegation | **v0.2** | Ring 2 |
-| Android client (native, Kotlin/Compose) | **v0.3** | Ring 0/1 |
+| Spaces, roles, delegation | **v0.2**; ingestion hardening **v0.4** | Ring 2 |
+| Android client (native, Kotlin/Compose) | **v0.4** conversation surface | Ring 0/1 |
 | iOS client (native Swift) | Not yet | Ring 1–2 |
 | QVAC intelligence | Adapter seam only (`IntelligenceAdapter`); no models ship | Ring 3 |
 | Key rotation and recovery | No rotation; passphrase recovery only | Ring 1 (partial) |
 
 ### Intelligence seam
 
-`IntelligenceAdapter` (Kotlin) is the only contract the UI will use for optional AI. v0.3 ships `NoIntelligence`, so messaging never depends on a model. Ring 3 installs a QVAC-backed adapter behind `Intelligence.install(...)`, with on-demand model downloads and per-capability consent. See [ADR 0004](adr/0004-qvac-intelligence-adapter.md).
+`IntelligenceAdapter` (Kotlin) is the only contract the UI will use for optional AI. v0.4 ships `NoIntelligence`, so messaging never depends on a model. Ring 3 installs a QVAC-backed adapter behind `Intelligence.install(...)`, with on-demand model downloads and per-capability consent. See [ADR 0004](adr/0004-qvac-intelligence-adapter.md).
 
 ## 11. Design rules
 

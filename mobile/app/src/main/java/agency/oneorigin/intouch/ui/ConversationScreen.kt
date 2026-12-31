@@ -6,9 +6,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +30,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -34,6 +39,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Send
@@ -47,21 +54,31 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import agency.oneorigin.intouch.Contact
@@ -69,14 +86,21 @@ import agency.oneorigin.intouch.Message
 import agency.oneorigin.intouch.dayKey
 import agency.oneorigin.intouch.timeLabel
 import agency.oneorigin.intouch.ui.theme.LocalInTouchColors
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 private sealed interface ThreadEntry {
-    data class Day(val label: String) : ThreadEntry
-    data class Msg(val message: Message) : ThreadEntry
+    data class Day(val date: LocalDate, val label: String) : ThreadEntry
+    data class Msg(
+        val message: Message,
+        val isFirstInGroup: Boolean,
+        val isLastInGroup: Boolean,
+    ) : ThreadEntry
 }
 
 private val dayFormatter = DateTimeFormatter.ofPattern("EEEE d MMMM")
@@ -93,43 +117,120 @@ private fun dayLabel(instant: Instant): String {
     }
 }
 
-private fun threadEntries(messages: List<Message>): List<ThreadEntry> {
+private fun threadEntries(messages: List<Message>, group: Boolean): List<ThreadEntry> {
+    val sorted = messages.sortedBy { it.createdAt }
     val entries = mutableListOf<ThreadEntry>()
     var lastDay: LocalDate? = null
-    for (message in messages.sortedBy { it.createdAt }) {
+    sorted.forEachIndexed { index, message ->
         val day = dayKey(message.createdAt)
         if (day != lastDay) {
-            entries += ThreadEntry.Day(dayLabel(message.createdAt))
+            entries += ThreadEntry.Day(day, dayLabel(message.createdAt))
             lastDay = day
         }
-        entries += ThreadEntry.Msg(message)
+        val previous = sorted.getOrNull(index - 1)
+        val next = sorted.getOrNull(index + 1)
+        val connectedPrevious = group &&
+            previous != null &&
+            previous.direction == message.direction &&
+            dayKey(previous.createdAt) == day &&
+            Duration.between(previous.createdAt, message.createdAt).abs().seconds <= 300
+        val connectedNext = group &&
+            next != null &&
+            next.direction == message.direction &&
+            dayKey(next.createdAt) == day &&
+            Duration.between(message.createdAt, next.createdAt).abs().seconds <= 300
+        entries += ThreadEntry.Msg(
+            message = message,
+            isFirstInGroup = !connectedPrevious,
+            isLastInGroup = !connectedNext,
+        )
     }
     return entries
 }
+
+private val quickEmojis = listOf(
+    "😊", "😂", "❤️", "🙏", "👍", "🔥", "✨", "😍",
+    "🤝", "🎉", "😅", "🙌", "👀", "💯", "🌱", "🔒",
+    "💬", "🤔", "😌", "🥳", "😇", "💚", "📎", "✅",
+)
 
 @Composable
 fun ConversationScreen(
     contact: Contact,
     messages: List<Message>,
     syncing: Boolean,
+    draft: String,
+    onDraftChange: (String) -> Unit,
     onBack: () -> Unit,
-    onSend: (String, () -> Unit) -> Unit,
+    onSend: (String, String?, () -> Unit) -> Unit,
+    onDelete: (Message) -> Unit,
     onSendFile: (Uri) -> Unit,
     onOpenFile: (Message) -> Unit,
     onInfo: () -> Unit,
 ) {
     val colors = LocalInTouchColors.current
-    var draft by rememberSaveable(contact.id) { mutableStateOf("") }
+    val haptics = LocalHapticFeedback.current
+    val clipboard = LocalClipboardManager.current
+    var searchOpen by rememberSaveable(contact.id) { mutableStateOf(false) }
+    var query by rememberSaveable(contact.id) { mutableStateOf("") }
+    var replyToId by rememberSaveable(contact.id) { mutableStateOf<String?>(null) }
+    var selectedId by rememberSaveable(contact.id) { mutableStateOf<String?>(null) }
+    var emojiOpen by rememberSaveable(contact.id) { mutableStateOf(false) }
+
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onSendFile(uri)
     }
     val listState = rememberLazyListState()
-    val entries = remember(messages) { threadEntries(messages) }
-    val maxBubble = (LocalConfiguration.current.screenWidthDp * 0.78f).dp
+    val scope = rememberCoroutineScope()
 
-    LaunchedEffect(entries.size) {
-        if (entries.isNotEmpty()) {
-            runCatching { listState.animateScrollToItem(entries.lastIndex) }
+    val sortedMessages = remember(messages) { messages.sortedBy { it.createdAt } }
+    val messagesById = remember(sortedMessages) { sortedMessages.associateBy { it.id } }
+    val searching = searchOpen && query.isNotBlank()
+    val visibleMessages = remember(sortedMessages, searching, query) {
+        if (searching) {
+            val needle = query.trim()
+            sortedMessages.filter { message ->
+                message.body.contains(needle, ignoreCase = true) ||
+                    message.file?.name?.contains(needle, ignoreCase = true) == true
+            }
+        } else {
+            sortedMessages
+        }
+    }
+    val entries = remember(visibleMessages, searching) {
+        threadEntries(visibleMessages, group = !searching)
+    }
+    val showIntro = !searching
+    val replyingTo = replyToId?.let { messagesById[it] }
+    val selected = selectedId?.let { messagesById[it] }
+    val maxBubble = (LocalConfiguration.current.screenWidthDp * 0.80f).dp
+    val nearBottom by remember {
+        derivedStateOf { !listState.canScrollForward }
+    }
+    var wasNearBottom by remember(contact.id) { mutableStateOf(true) }
+
+    LaunchedEffect(replyToId, messagesById) {
+        if (replyToId != null && replyingTo == null) replyToId = null
+        if (selectedId != null && selected == null) selectedId = null
+    }
+
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+            layout.totalItemsCount == 0 || lastVisible >= layout.totalItemsCount - 2
+        }.collectLatest { wasNearBottom = it }
+    }
+
+    LaunchedEffect(entries, searching) {
+        if (!searching && entries.isNotEmpty()) {
+            val latest = entries.lastOrNull()
+            val outgoingNew = latest is ThreadEntry.Msg && latest.message.outgoing
+            if (wasNearBottom || outgoingNew) {
+                listState.animateScrollToItem(
+                    (if (showIntro) 1 else 0) + entries.lastIndex,
+                )
+            }
         }
     }
 
@@ -142,45 +243,154 @@ fun ConversationScreen(
         ConversationTopBar(
             contact = contact,
             syncing = syncing,
+            searchOpen = searchOpen,
             onBack = onBack,
+            onToggleSearch = {
+                searchOpen = !searchOpen
+                if (!searchOpen) query = ""
+                selectedId = null
+            },
             onInfo = onInfo,
         )
+        if (searchOpen) {
+            SearchBar(
+                query = query,
+                onQueryChange = { query = it },
+                resultCount = if (query.isNotBlank()) visibleMessages.size else null,
+                onClose = {
+                    searchOpen = false
+                    query = ""
+                },
+            )
+        }
         DividerLine()
 
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 16.dp, bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            item(key = "intro") {
-                ThreadIntro(contact)
-            }
-            items(entries, key = { entry ->
-                when (entry) {
-                    is ThreadEntry.Day -> "day-${entry.label}"
-                    is ThreadEntry.Msg -> entry.message.id
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 14.dp),
+                verticalArrangement = Arrangement.Top,
+            ) {
+                if (showIntro) {
+                    item(key = "intro") {
+                        ThreadIntro(contact, empty = sortedMessages.isEmpty())
+                    }
                 }
-            }) { entry ->
-                when (entry) {
-                    is ThreadEntry.Day -> DaySeparator(entry.label)
-                    is ThreadEntry.Msg -> MessageRow(entry.message, maxBubble, onOpenFile)
+                if (searching && entries.isEmpty()) {
+                    item(key = "search-empty") {
+                        SearchEmpty(query = query.trim())
+                    }
+                }
+                items(entries, key = { entry ->
+                    when (entry) {
+                        is ThreadEntry.Day -> "day-${entry.date}"
+                        is ThreadEntry.Msg -> entry.message.id
+                    }
+                }) { entry ->
+                    when (entry) {
+                        is ThreadEntry.Day -> DaySeparator(entry.label)
+                        is ThreadEntry.Msg -> MessageRow(
+                            entry = entry,
+                            contactName = contact.displayName,
+                            replyTo = entry.message.replyTo?.let { messagesById[it] },
+                            searchQuery = if (searching) query.trim() else "",
+                            maxWidth = maxBubble,
+                            selected = selectedId == entry.message.id,
+                            onOpenFile = onOpenFile,
+                            onToggleSelected = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                selectedId = if (selectedId == entry.message.id) null else entry.message.id
+                                if (selectedId != null) emojiOpen = false
+                            },
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = !nearBottom && entries.isNotEmpty() && !searching,
+                enter = fadeIn() + slideInVertically { it / 2 },
+                exit = fadeOut() + slideOutVertically { it / 2 },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 12.dp),
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    shape = CircleShape,
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable {
+                            scope.launch {
+                                val target = (if (showIntro) 1 else 0) + entries.lastIndex
+                                listState.animateScrollToItem(target.coerceAtLeast(0))
+                            }
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = InTouchIcons.ArrowDown,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Latest", style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
         }
 
+        AnimatedVisibility(visible = selected != null) {
+            selected?.let { message ->
+                MessageActionBar(
+                    onReply = {
+                        replyToId = message.id
+                        selectedId = null
+                        emojiOpen = false
+                    },
+                    onCopy = {
+                        clipboard.setText(AnnotatedString(message.file?.name ?: message.body))
+                        selectedId = null
+                    },
+                    onDelete = {
+                        onDelete(message)
+                        selectedId = null
+                    },
+                    onClose = { selectedId = null },
+                )
+            }
+        }
+
         Composer(
+            contactName = contact.displayName,
             value = draft,
-            onValueChange = { draft = it },
+            onValueChange = onDraftChange,
+            replyingTo = replyingTo,
+            onCancelReply = { replyToId = null },
+            emojiOpen = emojiOpen,
+            onToggleEmoji = { emojiOpen = !emojiOpen },
+            onPickEmoji = { emoji -> onDraftChange(draft + emoji) },
             onSend = {
                 val body = draft.trim()
                 if (body.isNotEmpty()) {
-                    onSend(body) { draft = "" }
+                    val replyId = replyingTo?.id
+                    onSend(body, replyId) {
+                        replyToId = null
+                        emojiOpen = false
+                    }
                 }
             },
-            onAttach = { filePicker.launch(arrayOf("*/*")) },
+            onAttach = {
+                emojiOpen = false
+                filePicker.launch(arrayOf("*/*"))
+            },
             modifier = Modifier.navigationBarsPadding(),
         )
     }
@@ -190,7 +400,9 @@ fun ConversationScreen(
 private fun ConversationTopBar(
     contact: Contact,
     syncing: Boolean,
+    searchOpen: Boolean,
     onBack: () -> Unit,
+    onToggleSearch: () -> Unit,
     onInfo: () -> Unit,
 ) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
@@ -198,7 +410,7 @@ private fun ConversationTopBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                .padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) {
@@ -221,18 +433,48 @@ private fun ConversationTopBar(
                     Spacer(Modifier.width(6.dp))
                     VerifiedBadge(size = 15.dp)
                 }
-                Text(
-                    text = if (syncing) "Checking for messages…" else contact.handle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (syncing) {
+                        Text(
+                            text = "Checking for messages…",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            modifier = Modifier.size(11.dp),
+                            tint = LocalInTouchColors.current.success,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = contact.handle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
             if (syncing) {
                 CircularProgressIndicator(
                     modifier = Modifier
-                        .padding(end = 8.dp)
-                        .size(18.dp),
+                        .padding(end = 4.dp)
+                        .size(16.dp),
                     strokeWidth = 2.dp,
+                )
+            }
+            IconButton(onClick = onToggleSearch) {
+                Icon(
+                    imageVector = if (searchOpen) Icons.Rounded.Close else InTouchIcons.Search,
+                    contentDescription = if (searchOpen) "Close search" else "Search this conversation",
+                    tint = if (searchOpen) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                 )
             }
             IconButton(onClick = onInfo) {
@@ -247,19 +489,133 @@ private fun ConversationTopBar(
 }
 
 @Composable
-private fun ThreadIntro(contact: Contact) {
+private fun SearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    resultCount: Int?,
+    onClose: () -> Unit,
+) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 8.dp, bottom = 8.dp, top = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 12.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = InTouchIcons.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        decorationBox = { inner ->
+                            Box(Modifier.fillMaxWidth().padding(vertical = 9.dp)) {
+                                if (query.isEmpty()) {
+                                    Text(
+                                        text = "Search messages",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                    )
+                                }
+                                inner()
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (resultCount != null) {
+                        Text(
+                            text = "$resultCount ${if (resultCount == 1) "match" else "matches"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                        )
+                    }
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear search",
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+            IconButton(onClick = onClose) {
+                Text(
+                    text = "Cancel",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchEmpty(query: String) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 14.dp),
+            .padding(horizontal = 32.dp, vertical = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Avatar(name = contact.displayName, id = contact.id, size = 72.dp, ring = true)
+        Icon(
+            imageVector = InTouchIcons.Search,
+            contentDescription = null,
+            modifier = Modifier.size(32.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = "No messages match “$query”",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "Only messages stored on this device are searched.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun ThreadIntro(contact: Contact, empty: Boolean) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Avatar(name = contact.displayName, id = contact.id, size = 76.dp, ring = true)
         Spacer(Modifier.height(12.dp))
         Text(
             text = contact.displayName,
             style = MaterialTheme.typography.titleLarge,
         )
+        Spacer(Modifier.height(2.dp))
         Text(
             text = "${contact.handle} · verified",
             style = MaterialTheme.typography.labelMedium,
@@ -288,21 +644,37 @@ private fun ThreadIntro(contact: Contact) {
                 )
             }
         }
+        if (empty) {
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "This is the start of your private thread with ${contact.displayName}.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+        }
         Spacer(Modifier.height(4.dp))
     }
 }
 
 @Composable
 private fun DaySeparator(label: String) {
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 10.dp),
-        contentAlignment = Alignment.Center,
+            .padding(vertical = 12.dp, horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        Box(
+            Modifier
+                .weight(1f)
+                .height(1.dp)
+                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        )
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f),
             shape = CircleShape,
+            modifier = Modifier.padding(horizontal = 10.dp),
         ) {
             Text(
                 text = label,
@@ -311,20 +683,45 @@ private fun DaySeparator(label: String) {
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
             )
         }
+        Box(
+            Modifier
+                .weight(1f)
+                .height(1.dp)
+                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        )
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageRow(
-    message: Message,
-    maxWidth: androidx.compose.ui.unit.Dp,
+    entry: ThreadEntry.Msg,
+    contactName: String,
+    replyTo: Message?,
+    searchQuery: String,
+    maxWidth: Dp,
+    selected: Boolean,
     onOpenFile: (Message) -> Unit,
+    onToggleSelected: () -> Unit,
 ) {
+    val message = entry.message
     val colors = LocalInTouchColors.current
     val outgoing = message.outgoing
     val scheme = MaterialTheme.colorScheme
+    val shape = bubbleShape(outgoing, entry.isFirstInGroup, entry.isLastInGroup)
+    val baseColor = if (outgoing) colors.bubbleOut else colors.bubbleIn
+    val baseContent = if (outgoing) colors.onBubbleOut else colors.onBubbleIn
+    val quoteAccent = if (outgoing) colors.onBubbleOut.copy(alpha = 0.85f) else colors.bubbleOut
+    val quoteContainer = if (outgoing) {
+        colors.onBubbleOut.copy(alpha = 0.12f)
+    } else {
+        colors.bubbleOut.copy(alpha = 0.13f)
+    }
+
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = if (entry.isFirstInGroup) 9.dp else 2.dp),
         horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.Bottom,
     ) {
@@ -332,25 +729,66 @@ private fun MessageRow(
             horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
             modifier = Modifier.widthIn(max = maxWidth),
         ) {
+            val borderModifier = when {
+                selected -> Modifier.border(1.5.dp, colors.lime, shape)
+                !outgoing -> Modifier.border(1.dp, colors.hairline, shape)
+                else -> Modifier
+            }
             Surface(
-                color = if (outgoing) colors.bubbleOut else colors.bubbleIn,
-                contentColor = if (outgoing) colors.onBubbleOut else colors.onBubbleIn,
-                shape = if (outgoing) {
-                    RoundedCornerShape(22.dp, 22.dp, 7.dp, 22.dp)
-                } else {
-                    RoundedCornerShape(22.dp, 22.dp, 22.dp, 7.dp)
-                },
-                modifier = if (outgoing) {
-                    Modifier
-                } else {
-                    Modifier.border(1.dp, colors.hairline, RoundedCornerShape(22.dp, 22.dp, 22.dp, 7.dp))
-                }.let { base ->
-                    if (message.file != null) base.clickable { onOpenFile(message) } else base
-                },
+                color = baseColor,
+                contentColor = baseContent,
+                shape = shape,
+                modifier = Modifier
+                    .then(borderModifier)
+                    .combinedClickable(
+                        onClick = {
+                            if (message.file != null) onOpenFile(message) else onToggleSelected()
+                        },
+                        onLongClick = onToggleSelected,
+                    ),
             ) {
                 Column(
-                    Modifier.padding(start = 15.dp, end = 12.dp, top = 10.dp, bottom = 7.dp),
+                    Modifier.padding(start = 14.dp, end = 12.dp, top = 9.dp, bottom = 7.dp),
                 ) {
+                    if (replyTo != null) {
+                        Surface(
+                            color = quoteContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.padding(bottom = 6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 6.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .width(3.dp)
+                                        .height(28.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(quoteAccent),
+                                )
+                                Spacer(Modifier.width(7.dp))
+                                Column {
+                                    Text(
+                                        text = if (replyTo.outgoing) "You" else contactName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = quoteAccent,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = replyTo.file?.name ?: replyTo.body,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = baseContent.copy(alpha = 0.82f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     val file = message.file
                     if (file != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -381,34 +819,63 @@ private fun MessageRow(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = "${file.readableSize} · encrypted",
+                                    text = "${file.readableSize} · encrypted file",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (outgoing) {
                                         colors.onBubbleOut.copy(alpha = 0.66f)
                                     } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                        scheme.onSurfaceVariant
                                     },
                                 )
                             }
                         }
                     } else {
+                        val jumbo = isJumboEmoji(message.body)
                         Text(
-                            text = message.body,
-                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp),
+                            text = if (searchQuery.isNotEmpty()) {
+                                highlightMatches(message.body, searchQuery, colors.lime.copy(alpha = 0.30f))
+                            } else {
+                                AnnotatedString(message.body)
+                            },
+                            style = if (jumbo) {
+                                MaterialTheme.typography.headlineMedium.copy(
+                                    lineHeight = 40.sp,
+                                    fontSize = 34.sp,
+                                )
+                            } else {
+                                MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp)
+                            },
                         )
                     }
                     Spacer(Modifier.height(3.dp))
                     Row(
                         modifier = Modifier.align(Alignment.End),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        if (message.queued) {
+                        if (outgoing) {
+                            val (icon, tint, description) = when {
+                                message.failed -> Triple(
+                                    InTouchIcons.PriorityHigh,
+                                    scheme.error,
+                                    "Not delivered",
+                                )
+                                message.queued -> Triple(
+                                    InTouchIcons.Schedule,
+                                    colors.onBubbleOut.copy(alpha = 0.62f),
+                                    "Queued",
+                                )
+                                else -> Triple(
+                                    Icons.Rounded.Check,
+                                    colors.onBubbleOut.copy(alpha = 0.68f),
+                                    "Sent",
+                                )
+                            }
                             Icon(
-                                imageVector = InTouchIcons.Schedule,
-                                contentDescription = null,
-                                modifier = Modifier.size(11.dp),
-                                tint = colors.warning,
+                                imageVector = icon,
+                                contentDescription = description,
+                                modifier = Modifier.size(12.dp),
+                                tint = tint,
                             )
                         }
                         Text(
@@ -425,14 +892,18 @@ private fun MessageRow(
                 }
             }
             AnimatedVisibility(
-                visible = message.queued,
+                visible = message.queued || message.failed,
                 enter = fadeIn(),
                 exit = fadeOut(),
             ) {
                 Text(
-                    text = "Queued · sends on next sync",
+                    text = if (message.failed) {
+                        "Not delivered · remove and send again"
+                    } else {
+                        "Queued · retries automatically"
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (message.failed) scheme.error else scheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp, end = 6.dp),
                 )
             }
@@ -440,10 +911,119 @@ private fun MessageRow(
     }
 }
 
+private fun bubbleShape(outgoing: Boolean, first: Boolean, last: Boolean): RoundedCornerShape =
+    if (outgoing) {
+        RoundedCornerShape(
+            topStart = if (first) 22.dp else 18.dp,
+            topEnd = if (first) 22.dp else 9.dp,
+            bottomStart = 22.dp,
+            bottomEnd = if (last) 6.dp else 9.dp,
+        )
+    } else {
+        RoundedCornerShape(
+            topStart = if (first) 22.dp else 9.dp,
+            topEnd = if (first) 22.dp else 18.dp,
+            bottomStart = if (last) 6.dp else 9.dp,
+            bottomEnd = 22.dp,
+        )
+    }
+
+private fun highlightMatches(text: String, query: String, highlight: Color): AnnotatedString {
+    if (query.isEmpty()) return AnnotatedString(text)
+    val lower = text.lowercase()
+    val needle = query.lowercase()
+    return buildAnnotatedString {
+        var cursor = 0
+        while (cursor < text.length) {
+            val match = lower.indexOf(needle, cursor)
+            if (match < 0) {
+                append(text.substring(cursor))
+                break
+            }
+            if (match > cursor) append(text.substring(cursor, match))
+            val end = (match + needle.length).coerceAtMost(text.length)
+            withStyle(SpanStyle(background = highlight, fontWeight = FontWeight.SemiBold)) {
+                append(text.substring(match, end))
+            }
+            cursor = end
+        }
+    }
+}
+
+@Composable
+private fun MessageActionBar(
+    onReply: () -> Unit,
+    onCopy: () -> Unit,
+    onDelete: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            MessageActionChip(InTouchIcons.Reply, "Reply", onReply)
+            MessageActionChip(InTouchIcons.ContentCopy, "Copy", onCopy)
+            MessageActionChip(
+                icon = InTouchIcons.Delete,
+                label = "Delete",
+                tint = MaterialTheme.colorScheme.error,
+                onClick = onDelete,
+            )
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close message actions",
+                    modifier = Modifier.size(17.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageActionChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+    onClick: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = CircleShape,
+        modifier = Modifier.clip(CircleShape).clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(15.dp),
+                tint = tint,
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(label, style = MaterialTheme.typography.labelSmall, color = tint)
+        }
+    }
+}
+
 @Composable
 private fun Composer(
+    contactName: String,
     value: String,
     onValueChange: (String) -> Unit,
+    replyingTo: Message?,
+    onCancelReply: () -> Unit,
+    emojiOpen: Boolean,
+    onToggleEmoji: () -> Unit,
+    onPickEmoji: (String) -> Unit,
     onSend: () -> Unit,
     onAttach: () -> Unit,
     modifier: Modifier = Modifier,
@@ -454,80 +1034,200 @@ private fun Composer(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            IconButton(
-                onClick = onAttach,
-                modifier = Modifier.padding(bottom = 2.dp),
-            ) {
-                Icon(
-                    imageVector = InTouchIcons.Attach,
-                    contentDescription = "Attach a file",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(Modifier.width(4.dp))
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Row(
-                    modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    BasicTextField(
-                        value = value,
-                        onValueChange = onValueChange,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                            color = MaterialTheme.colorScheme.onSurface,
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        maxLines = 6,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-                        decorationBox = { innerTextField ->
-                            Box(
-                                Modifier
-                                    .padding(vertical = 9.dp)
-                                    .fillMaxWidth(),
+        Column(Modifier.fillMaxWidth()) {
+            AnimatedVisibility(visible = replyingTo != null) {
+                replyingTo?.let { reply ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 8.dp, top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (value.isEmpty()) {
+                                Box(
+                                    Modifier
+                                        .width(3.dp)
+                                        .height(30.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(MaterialTheme.colorScheme.primary),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
                                     Text(
-                                        text = "Message",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                        text = "Replying to ${if (reply.outgoing) "yourself" else contactName}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = reply.file?.name ?: reply.body,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                innerTextField()
+                                IconButton(onClick = onCancelReply, modifier = Modifier.size(28.dp)) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Cancel reply",
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
-                        },
-                        modifier = Modifier.weight(1f),
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = emojiOpen) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    shape = RoundedCornerShape(18.dp),
+                ) {
+                    Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Add a feeling",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = "tap to insert",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                            )
+                        }
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            items(quickEmojis) { emoji ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onPickEmoji(emoji) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(text = emoji, fontSize = 22.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                IconButton(
+                    onClick = onAttach,
+                    modifier = Modifier.padding(bottom = 2.dp),
+                ) {
+                    Icon(
+                        imageVector = InTouchIcons.Attach,
+                        contentDescription = "Attach a file",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    FilledIconButton(
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onSend()
-                        },
-                        enabled = canSend,
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                            disabledContainerColor = Color.Transparent,
-                            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                        ),
-                        modifier = Modifier
-                            .padding(2.dp)
-                            .size(40.dp),
+                }
+                Spacer(Modifier.width(2.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(26.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                        verticalAlignment = Alignment.Bottom,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Send,
-                            contentDescription = "Send message",
-                            modifier = Modifier.size(19.dp),
+                        BasicTextField(
+                            value = value,
+                            onValueChange = onValueChange,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                color = MaterialTheme.colorScheme.onSurface,
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            maxLines = 6,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                            decorationBox = { innerTextField ->
+                                Box(
+                                    Modifier
+                                        .padding(vertical = 10.dp)
+                                        .fillMaxWidth(),
+                                ) {
+                                    if (value.isEmpty()) {
+                                        Text(
+                                            text = if (replyingTo != null) {
+                                                "Write a reply…"
+                                            } else {
+                                                "Message"
+                                            },
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                        )
+                                    }
+                                    innerTextField()
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
                         )
+                        IconButton(
+                            onClick = onToggleEmoji,
+                            modifier = Modifier.size(42.dp),
+                        ) {
+                            Icon(
+                                imageVector = InTouchIcons.Mood,
+                                contentDescription = if (emojiOpen) "Close emoji picker" else "Add emoji",
+                                modifier = Modifier.size(21.dp),
+                                tint = if (emojiOpen) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                        FilledIconButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onSend()
+                            },
+                            enabled = canSend,
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                disabledContainerColor = Color.Transparent,
+                                disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                            ),
+                            modifier = Modifier
+                                .padding(2.dp)
+                                .size(40.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Send,
+                                contentDescription = "Send message",
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
                     }
                 }
             }

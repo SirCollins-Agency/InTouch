@@ -373,9 +373,14 @@ private fun InTouchApp() {
                             contact = contact,
                             messages = state.messages.filter { it.peerId == contact.id },
                             syncing = state.syncing,
+                            draft = state.drafts[contact.id].orEmpty(),
+                            onDraftChange = { viewModel.updateDraft(contact.id, it) },
                             onBack = viewModel::clearPeer,
-                            onSend = { body, onSent ->
-                                viewModel.send(contact.id, body, onSent)
+                            onSend = { body, replyTo, onSent ->
+                                viewModel.send(contact.id, body, replyTo, onSent)
+                            },
+                            onDelete = { message ->
+                                viewModel.deleteMessage(message.id)
                             },
                             onSendFile = { uri -> viewModel.sendFile(contact.id, uri) },
                             onOpenFile = { message ->

@@ -1,4 +1,4 @@
-# InTouch v0.3
+# InTouch v0.4
 
 **Connect. Communicate. Collaborate. Coordinate.**
 
@@ -10,19 +10,25 @@ engine of the
 
 ## Download
 
-**Android 8.0+ — [InTouch v0.3 APK](https://github.com/SirCollins-Agency/InTouch/releases/download/v0.3.0/InTouch-v0.3.0-android.apk)** · dual-ABI (32- and 64-bit ARM), signed with the InTouch distribution key.
+### [⬇️ Download APK — InTouch v0.4 for Android](https://github.com/SirCollins-Agency/InTouch/releases/download/v0.4.0/InTouch-v0.4.0-android.apk)
 
-A smaller [ARM64-only APK](https://github.com/SirCollins-Agency/InTouch/releases/download/v0.3.0/InTouch-v0.3.0-android-arm64.apk)
-is also attached. The arm64-only build is produced locally for the immediate release;
-the universal dual-ABI (`arm64-v8a` + `armeabi-v7a`) build is produced by the release
-CI pipeline so 32-bit devices are covered too; see [distribution](docs/DISTRIBUTION.md).
+Android 8.0+ · dual-ABI (32- and 64-bit ARM) · signed with the InTouch distribution key · [SHA-256 checksum](https://github.com/SirCollins-Agency/InTouch/releases/download/v0.4.0/InTouch-v0.4.0-android.apk.sha256)
 
-The APK is published on the [v0.3.0 release](https://github.com/SirCollins-Agency/InTouch/releases/tag/v0.3.0)
-beside its `.sha256` checksum. Allow "install unknown apps" for your browser or file
-manager, then sideload it — there is no store involved.
+The APK is published on the [v0.4.0 release](https://github.com/SirCollins-Agency/InTouch/releases/tag/v0.4.0)
+and on the [InTouch download page](https://sircollins-agency.github.io/InTouch/). Allow
+"install unknown apps" for your browser or file manager, then sideload it — there is no
+store involved.
 
 ## Highlights
 
+- **Trust spine (v0.4)** — protocol v2 negotiation, canonical signing, signed blob and
+  short-link writes with nonce/timestamp/digest binding, directory v2 signatures,
+  hardened Space ingestion and outbox backoff with poison-envelope quarantine. Clean
+  transport/discovery/storage ports are ready for iroh, PKARR or OpenMLS adapters.
+- **Conversation craft (v0.4)** — persistent per-contact drafts, in-thread search with
+  highlighted matches, reply context, date grouping, scroll-to-latest, clear delivery
+  states, local delete, quick emoji tray, jumbo emoji messages and lightweight custom
+  vector icons.
 - **Effortless re-entry** — three welcome slides, a one-time coach-mark tour, and
   biometric quick unlock that reopens the same vault without the passphrase. The
   passphrase stays the only recovery path and is never stored.
@@ -46,8 +52,9 @@ manager, then sideload it — there is no store involved.
   profile, contacts, messages, Spaces and the outbox in one file.
 - **End-to-end encryption** — a fresh X25519 ephemeral key per message, HKDF-SHA256
   and XChaCha20-Poly1305, signed by the sender.
-- **Store-and-forward relay** — opaque envelopes, signed fetch/ack, replay protection
-  and mailbox limits, with an optional NATS event stream for operators.
+- **Store-and-forward relay** — opaque envelopes, signed fetch/ack and signed
+  blob/short-link writes, replay protection, per-identity rate limits and mailbox
+  limits, with an optional NATS event stream for operators.
 - **Offline-first** — compose and queue messages while the relay is unreachable;
   deliver on the next sync.
 - **Native Android app** — Kotlin + Jetpack Compose (Material 3), powered by the Rust
@@ -57,10 +64,11 @@ manager, then sideload it — there is no store involved.
 
 The mobile UI is native and built to feel intentional, not generic:
 
-- **Signal/WhatsApp** — conversation clarity, readable bubbles, obvious delivery and
-  queued state.
-- **iMessage** — calm hierarchy and polish.
-- **Linear** — typographic discipline and restrained chrome.
+- **Signal/WhatsApp** — conversation clarity, readable bubbles, reply context,
+  obvious delivery/queued/failed state and a low-friction composer.
+- **iMessage** — calm hierarchy, date separators, grouped rhythm and emoji that feel
+  at home.
+- **Linear** — typographic discipline, restrained chrome and a compact icon set.
 - **Material 3** — accessible, touch-first, motion with meaning.
 
 ## Install (CLI / relay)
@@ -162,12 +170,13 @@ an `INTOUCH_RELAY_*` environment variable. NATS is enabled with
 ```sh
 docker run --rm -p 8788:8788 -v intouch-relay-data:/data \
   -e INTOUCH_RELAY_NATS_URL=nats://nats:4222 \
-  ghcr.io/sircollins-agency/intouch-relay:v0.2.0
+  ghcr.io/sircollins-agency/intouch-relay:v0.4.0
 ```
 
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md)
+- [v0.4 release notes](docs/releases/v0.4.0.md)
 - [v0.3 release notes](docs/releases/v0.3.0.md)
 - [v0.01 foundation notes](docs/V0.01.md)
 - [Threat model](docs/THREAT_MODEL.md)
@@ -179,17 +188,18 @@ docker run --rm -p 8788:8788 -v intouch-relay-data:/data \
 ## Status and scope
 
 InTouch is being built in rings. v0.1 delivered the Ring 0 foundation; v0.2 delivered
-Ring 2, Spaces and real-time coordination; v0.3 closes the Ring 1 core with encrypted
-files, handle discovery, notifications, verification and biometric quick unlock.
-Direct iroh transport, a true PKARR/DHT backend, MLS group messaging, live voice/video
-stages, media messages, multi-device sync and a native iOS client are planned but not
-included. On-device intelligence (QVAC) is Ring 3: the adapter seam exists, but no
-models ship. See [ARCHITECTURE.md](docs/ARCHITECTURE.md) §10 for the deferred-work
-table.
+Ring 2, Spaces and real-time coordination; v0.3 closed the Ring 1 core with encrypted
+files, handle discovery, notifications, verification and biometric quick unlock; v0.4
+adds the trust spine (protocol v2 seams, signed relay writes, hardened Space ingestion
+and delivery) and a rebuilt conversation surface. Direct iroh transport, a true
+PKARR/DHT backend, MLS group messaging, live voice/video stages, media messages,
+multi-device sync and a native iOS client are planned but not included. On-device
+intelligence (QVAC) is Ring 3: the adapter seam exists, but no models ship. See
+[ARCHITECTURE.md](docs/ARCHITECTURE.md) §10 for the deferred-work table.
 
 ## Security
 
-InTouch v0.3 is a working product, not a finished secure messenger. Read the
+InTouch v0.4 is a working product, not a finished secure messenger. Read the
 [threat model](docs/THREAT_MODEL.md) before relying on it for sensitive communication,
 and report vulnerabilities privately per [SECURITY.md](SECURITY.md).
 

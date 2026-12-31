@@ -12,8 +12,8 @@ android {
         applicationId = "agency.oneorigin.intouch"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
 
         ndk {
             // Both 64-bit and 32-bit ARM, so the CI-built APK installs on any

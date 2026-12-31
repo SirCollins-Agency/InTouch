@@ -8,15 +8,16 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{Path as AxumPath, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
 use chrono::Utc;
+use intouch_core::relay_auth::{BLOB_AUTH_HEADER, BlobUploadAuth, ShortenAuth, decode_blob_auth};
 use intouch_core::relay_client::{AckRequest, FetchRequest, RelayInfo};
 use intouch_core::{DirectoryRecord, Envelope, Error as CoreError, VERSION};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::json;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
@@ -27,6 +28,10 @@ use nats::NatsBus;
 
 const MAX_FETCH_BATCH: usize = 100;
 const REPLAY_WINDOW_SECONDS: i64 = 600;
+const RATE_WINDOW_SECONDS: i64 = 60;
+const ENVELOPES_PER_MINUTE: i64 = 180;
+const BLOBS_PER_MINUTE: i64 = 30;
+const SHORTEN_PER_MINUTE: i64 = 60;
 const SHORT_ALPHABET: &[u8] = b"23456789abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ";
 const SHORT_CODE_LEN: usize = 8;
 
@@ -64,6 +69,7 @@ impl Default for RelayConfig {
 pub struct RelayState {
     db: Arc<Mutex<Connection>>,
     replay: Arc<Mutex<HashMap<String, i64>>>,
+    rate: Arc<Mutex<HashMap<String, (i64, i64)>>>,
     pub max_envelope_bytes: usize,
     pub max_blob_bytes: usize,
     max_envelopes_per_recipient: i64,
@@ -128,6 +134,7 @@ impl RelayState {
         Ok(Self {
             db: Arc::new(Mutex::new(conn)),
             replay: Arc::new(Mutex::new(HashMap::new())),
+            rate: Arc::new(Mutex::new(HashMap::new())),
             max_envelope_bytes: config.max_envelope_bytes,
             max_blob_bytes: config.max_blob_bytes,
             max_envelopes_per_recipient: config.max_envelopes_per_recipient,
@@ -160,6 +167,30 @@ impl RelayState {
             ));
         }
         replay.insert(nonce.to_string(), timestamp);
+        Ok(())
+    }
+
+    /// Fixed-window per-identity rate limit for write endpoints.
+    fn allow_rate(&self, bucket: &str, key: &str, limit: i64) -> Result<(), ApiError> {
+        let now = Utc::now().timestamp();
+        let window_start = now - RATE_WINDOW_SECONDS;
+        let mut rate = self
+            .rate
+            .lock()
+            .map_err(|_| ApiError::internal("relay rate limiter is poisoned"))?;
+        rate.retain(|_, (seen, _)| *seen > window_start);
+        let full_key = format!("{bucket}:{key}");
+        let entry = rate.entry(full_key).or_insert((now, 0));
+        if entry.0 <= window_start {
+            *entry = (now, 0);
+        }
+        entry.1 += 1;
+        if entry.1 > limit {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "relay rate limit reached",
+            ));
+        }
         Ok(())
     }
 
@@ -368,6 +399,7 @@ async fn health() -> impl IntoResponse {
 async fn put_blob(
     State(state): State<RelayState>,
     AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
     if uuid::Uuid::parse_str(&id).is_err() {
@@ -388,6 +420,19 @@ async fn put_blob(
             "attachment exceeds the relay limit",
         ));
     }
+    let header = headers
+        .get(BLOB_AUTH_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "attachment upload requires a signed authorization header",
+            )
+        })?;
+    let auth: BlobUploadAuth = decode_blob_auth(header)?;
+    auth.verify(&id, &body)?;
+    state.claim_nonce(&auth.nonce, auth.timestamp)?;
+    state.allow_rate("blob", auth.owner_id.as_str(), BLOBS_PER_MINUTE)?;
     let now = Utc::now();
     let expires = now + chrono::Duration::days(30);
     {
@@ -467,6 +512,11 @@ async fn post_envelope(
     Json(envelope): Json<Envelope>,
 ) -> Result<StatusCode, ApiError> {
     envelope.verify()?;
+    state.allow_rate(
+        "envelope",
+        envelope.sender_id().as_str(),
+        ENVELOPES_PER_MINUTE,
+    )?;
     let recipient_id = envelope.recipient_id().as_str();
     if state.envelope_count(recipient_id)? >= state.max_envelopes_per_recipient {
         return Err(ApiError::new(
@@ -558,13 +608,6 @@ async fn ack_envelopes(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Deserialize)]
-struct ShortenBody {
-    kind: String,
-    payload: String,
-    expires_at: chrono::DateTime<Utc>,
-}
-
 const SHORT_KINDS: [&str; 4] = ["invite", "space", "profile", "card"];
 const MAX_SHORT_PAYLOAD: usize = 64 * 1024;
 const MAX_SHORT_TTL_DAYS: i64 = 365;
@@ -580,8 +623,11 @@ fn short_code() -> String {
 
 async fn shorten(
     State(state): State<RelayState>,
-    Json(body): Json<ShortenBody>,
+    Json(body): Json<ShortenAuth>,
 ) -> Result<Json<intouch_core::ShortLink>, ApiError> {
+    body.verify()?;
+    state.claim_nonce(&body.nonce, body.timestamp)?;
+    state.allow_rate("shorten", body.owner_id.as_str(), SHORTEN_PER_MINUTE)?;
     if !SHORT_KINDS.contains(&body.kind.as_str()) {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -818,6 +864,29 @@ mod tests {
         let app = app(state);
         let id = uuid::Uuid::new_v4().to_string();
         let payload = b"sealed-ciphertext".to_vec();
+        let alice = Identity::new("alice", "Alice").unwrap();
+        let auth = BlobUploadAuth::new(
+            &alice,
+            &id,
+            &payload,
+            Utc::now() + chrono::Duration::hours(1),
+        )
+        .unwrap();
+        let header_value = intouch_core::relay_auth::encode_blob_auth(&auth).unwrap();
+
+        let unsigned = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/v1/blobs/{id}"))
+                    .header(header::CONTENT_TYPE, "application/octet-stream")
+                    .body(Body::from(payload.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unsigned.status(), StatusCode::UNAUTHORIZED);
 
         let response = app
             .clone()
@@ -826,6 +895,7 @@ mod tests {
                     .method("PUT")
                     .uri(format!("/v1/blobs/{id}"))
                     .header(header::CONTENT_TYPE, "application/octet-stream")
+                    .header(BLOB_AUTH_HEADER, header_value)
                     .body(Body::from(payload.clone()))
                     .unwrap(),
             )

@@ -936,7 +936,7 @@ dependencies = [
 
 [[package]]
 name = "intouch-cli"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -949,7 +949,7 @@ dependencies = [
 
 [[package]]
 name = "intouch-core"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -979,18 +979,19 @@ dependencies = [
 
 [[package]]
 name = "intouch-jni"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "intouch-core",
  "jni",
  "serde_json",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
 name = "intouch-relay"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "axum",

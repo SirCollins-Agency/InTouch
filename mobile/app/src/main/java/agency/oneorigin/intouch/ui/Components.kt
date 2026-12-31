@@ -589,6 +589,23 @@ fun DividerLine(modifier: Modifier = Modifier) {
     )
 }
 
+/**
+ * True when a message is just a small handful of emoji, so it can be rendered
+ * as a larger, more expressive glyph instead of body-sized text.
+ */
+fun isJumboEmoji(text: String): Boolean {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty() || trimmed.length > 32) return false
+    val points = trimmed.codePoints().toArray()
+    val meaningful = points.filter { it != 0xFE0F && it != 0x200D }
+    if (meaningful.isEmpty() || meaningful.size > 6) return false
+    return meaningful.all { codePoint ->
+        codePoint in 0x1F000..0x1FAFF ||
+            codePoint in 0x2600..0x27BF ||
+            codePoint in 0x1F1E6..0x1F1FF
+    }
+}
+
 @Composable
 fun LockNote(text: String, modifier: Modifier = Modifier) {
     Row(
