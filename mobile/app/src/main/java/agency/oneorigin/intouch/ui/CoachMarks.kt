@@ -80,8 +80,8 @@ fun CoachMarks(
     var index by rememberSaveable { mutableIntStateOf(0) }
     val step = steps[index.coerceIn(0, steps.lastIndex)]
     val target = step.target()
-    val lime = LocalInTouchColors.current.lime
-    val onLime = LocalInTouchColors.current.onLime
+    val turquoise = LocalInTouchColors.current.turquoise
+    val onTurquoise = LocalInTouchColors.current.onTurquoise
     val scrim = MaterialTheme.colorScheme.background.copy(alpha = 0.82f)
     val density = LocalDensity.current
 
@@ -119,7 +119,7 @@ fun CoachMarks(
             drawPath(overlay, scrim)
             hole?.let {
                 drawRoundRect(
-                    color = lime,
+                    color = turquoise,
                     topLeft = Offset(it.left, it.top),
                     size = androidx.compose.ui.geometry.Size(it.width, it.height),
                     cornerRadius = CornerRadius(holeRadius),
@@ -148,13 +148,13 @@ fun CoachMarks(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             Modifier
-                                .background(lime, CircleShape)
+                                .background(turquoise, CircleShape)
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
                             Text(
                                 text = "${current + 1} / ${steps.size}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = onLime,
+                                color = onTurquoise,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }

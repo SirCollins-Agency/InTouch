@@ -9,6 +9,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,6 +66,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -75,6 +81,7 @@ import agency.oneorigin.intouch.Avatar as ProfileAvatarModel
 import agency.oneorigin.intouch.AvatarMode
 import agency.oneorigin.intouch.BuildConfig
 import agency.oneorigin.intouch.Contact
+import agency.oneorigin.intouch.Cover as ProfileCoverModel
 import agency.oneorigin.intouch.Identity
 import agency.oneorigin.intouch.InviteCard
 import agency.oneorigin.intouch.Profile
@@ -92,7 +99,7 @@ import java.util.UUID
 private val expiryFormatter = DateTimeFormatter.ofPattern("d MMM, HH:mm")
 
 private val PROFILE_COLORS = listOf(
-    "#B4E82F", "#DEF6A6", "#7CB013", "#1F7A5E",
+    "#2DD4BF", "#0D9488", "#0F766E", "#1F7A5E",
     "#9483FF", "#5E47D8", "#3D74C9", "#EFB45E",
     "#C25A4A", "#9B4B8F", "#E8EEF6", "#3A4132",
 )
@@ -281,7 +288,16 @@ fun InviteSheet(
             color = MaterialTheme.colorScheme.primaryContainer,
             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics {
+                    role = Role.Button
+                    contentDescription = "Copy invite link"
+                }
+                .clickable(enabled = shareValue.isNotBlank()) {
+                    clipboard.setText(AnnotatedString(shareValue))
+                    copied = true
+                },
         ) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                 Text(
@@ -627,12 +643,14 @@ fun ProfileSheet(
         location = "",
         website = "",
         avatar = ProfileAvatarModel(),
+        cover = ProfileCoverModel(),
         links = emptyList(),
         updatedAt = identity.createdAt,
     )
     var editing by rememberSaveable { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
     var avatarError by remember { mutableStateOf<String?>(null) }
+    var coverError by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
 
@@ -649,6 +667,12 @@ fun ProfileSheet(
     var avatarScale by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.avatar.scale) }
     var avatarOffsetX by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.avatar.offsetX) }
     var avatarOffsetY by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.avatar.offsetY) }
+    var coverMode by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.cover.mode) }
+    var coverColor by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.cover.color) }
+    var coverPhoto by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.cover.photo) }
+    var coverScale by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.cover.scale) }
+    var coverOffsetX by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.cover.offsetX) }
+    var coverOffsetY by rememberSaveable(current.updatedAt.toString()) { mutableStateOf(current.cover.offsetY) }
     val links = remember(current.updatedAt.toString()) {
         mutableStateListOf<ProfileLink>().apply { addAll(current.links) }
     }
@@ -674,6 +698,20 @@ fun ProfileSheet(
         }.onFailure { avatarError = it.message }
     }
 
+    val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val directory = File(context.filesDir, "covers").apply { mkdirs() }
+            val target = File(directory, "cover-${UUID.randomUUID()}.img")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            } ?: error("The selected image could not be read.")
+            coverPhoto = target.absolutePath
+            coverMode = AvatarMode.Photo
+            coverError = null
+        }.onFailure { coverError = it.message }
+    }
+
     val draftAvatar = ProfileAvatarModel(
         mode = avatarMode,
         color = avatarColor,
@@ -683,10 +721,25 @@ fun ProfileSheet(
         offsetY = avatarOffsetY,
         presence = current.avatar.presence,
     )
+    val draftCover = ProfileCoverModel(
+        mode = coverMode,
+        color = coverColor,
+        photo = coverPhoto,
+        scale = coverScale,
+        offsetX = coverOffsetX,
+        offsetY = coverOffsetY,
+    )
 
     SheetShell(onDismiss = onDismiss) {
         if (!editing) {
             // ---------- Read view ----------
+            CoverBanner(
+                name = current.displayName,
+                id = identity.id,
+                cover = current.cover,
+                height = 118.dp,
+            )
+            Spacer(Modifier.height(12.dp))
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                 Box {
                     Avatar(
@@ -794,13 +847,10 @@ fun ProfileSheet(
                             }
                         }
                         if (current.website.isNotBlank()) {
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                text = current.website,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            Spacer(Modifier.height(8.dp))
+                            ResponsiveLink(
+                                label = "Website",
+                                url = current.website,
                             )
                         }
                     }
@@ -818,23 +868,10 @@ fun ProfileSheet(
                         SectionLabel("Links")
                         Spacer(Modifier.height(4.dp))
                         current.links.forEach { link ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(link.label, style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        link.url,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
+                            ResponsiveLink(
+                                label = link.label,
+                                url = link.url,
+                            )
                         }
                     }
                 }
@@ -975,6 +1012,48 @@ fun ProfileSheet(
             }
             Spacer(Modifier.height(14.dp))
 
+            CoverBanner(
+                name = displayName.ifBlank { current.displayName },
+                id = identity.id,
+                cover = draftCover,
+                height = 118.dp,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AvatarModeChip("Gradient", coverMode == AvatarMode.Gradient) {
+                    coverMode = AvatarMode.Gradient
+                }
+                AvatarModeChip("Initials", coverMode == AvatarMode.Initials) {
+                    coverMode = AvatarMode.Initials
+                }
+                AvatarModeChip("Solid", coverMode == AvatarMode.Solid) {
+                    coverMode = AvatarMode.Solid
+                }
+                AvatarModeChip("Photo", coverMode == AvatarMode.Photo) {
+                    if (coverPhoto == null) coverPicker.launch("image/*") else coverMode = AvatarMode.Photo
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            ProfileColorRow(
+                selectedColor = coverColor,
+                labelPrefix = "Cover colour",
+                onSelect = { coverColor = it },
+            )
+            Spacer(Modifier.height(6.dp))
+            TextButton(onClick = { coverPicker.launch("image/*") }) {
+                Text(if (coverPhoto == null) "Choose a cover" else "Replace cover")
+            }
+            if (coverMode == AvatarMode.Photo && coverPhoto != null) {
+                SliderRow("Cover zoom", coverScale, 1f, 4f) { coverScale = it }
+                SliderRow("Cover horizontal", coverOffsetX, -1f, 1f) { coverOffsetX = it }
+                SliderRow("Cover vertical", coverOffsetY, -1f, 1f) { coverOffsetY = it }
+            }
+            InlineError(coverError)
+            Spacer(Modifier.height(14.dp))
+
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                 Avatar(
                     name = displayName.ifBlank { current.displayName },
@@ -984,7 +1063,10 @@ fun ProfileSheet(
                     profileAvatar = draftAvatar,
                 )
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     AvatarModeChip("Gradient", avatarMode == AvatarMode.Gradient) {
                         avatarMode = AvatarMode.Gradient
                     }
@@ -1003,25 +1085,11 @@ fun ProfileSheet(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PROFILE_COLORS.forEach { hex ->
-                        val selected = avatarColor.equals(hex, ignoreCase = true)
-                        Box(
-                            Modifier
-                                .size(if (selected) 30.dp else 26.dp)
-                                .clip(CircleShape)
-                                .background(hexColor(hex))
-                                .then(
-                                    if (selected) {
-                                        Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                                .clickable { avatarColor = hex },
-                        )
-                    }
-                }
+                ProfileColorRow(
+                    selectedColor = avatarColor,
+                    labelPrefix = "Avatar colour",
+                    onSelect = { avatarColor = it },
+                )
                 Spacer(Modifier.height(8.dp))
                 TextButton(onClick = { photoPicker.launch("image/*") }) {
                     Text(if (avatarPhoto == null) "Choose a photo" else "Replace photo")
@@ -1100,6 +1168,7 @@ fun ProfileSheet(
                         location = location.trim(),
                         website = website.trim(),
                         avatar = draftAvatar,
+                        cover = draftCover,
                         links = links
                             .filter { it.label.isNotBlank() && it.url.isNotBlank() }
                             .map { ProfileLink(it.label.trim(), it.url.trim()) },
@@ -1139,6 +1208,50 @@ private fun PresencePicker(selected: String, onSelect: (String) -> Unit) {
                 onClick = { onSelect(value) },
                 label = { Text(label, style = MaterialTheme.typography.labelSmall) },
             )
+        }
+    }
+}
+
+@Composable
+private fun ProfileColorRow(
+    selectedColor: String,
+    labelPrefix: String,
+    onSelect: (String) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        PROFILE_COLORS.forEach { hex ->
+            val isSelected = selectedColor.equals(hex, ignoreCase = true)
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = "$labelPrefix $hex"
+                        selected = isSelected
+                    }
+                    .clip(CircleShape)
+                    .clickable { onSelect(hex) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .size(if (isSelected) 30.dp else 26.dp)
+                        .clip(CircleShape)
+                        .background(hexColor(hex))
+                        .then(
+                            if (isSelected) {
+                                Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                            } else {
+                                Modifier
+                            },
+                        ),
+                )
+            }
         }
     }
 }

@@ -2,6 +2,78 @@
 
 All notable changes to InTouch are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic versioning for releases, with blueprint-aligned product milestones (v0.01, v0.02, …).
 
+## [0.5.0] — 2027-01-01
+
+Product milestone: **InTouch v0.5 — Turquoise Tide & Message Review**.
+
+### Added
+
+- **Message review and edit/forward** — outgoing messages can be edited in place with
+  an encrypted `edit_of` replacement envelope, incoming edits update the local
+  projection, and forwarded messages carry a `forwarded_from` provenance label. The
+  composer shows editing context, bubbles show edited/forwarded state, and a forward
+  picker chooses among verified conversations.
+- **Universal avatar & cover studio** — profiles now carry a cover picture alongside the
+  avatar, using the same gradient/initials/solid/photo modes, colour choices, zoom and
+  pan framing, shared core validation and reusable Android components.
+- **Responsive, resilient links** — short-link resolution preserves explicit relay
+  ports, short invite/space URLs are made absolute before sharing or QR encoding,
+  `http://` links are accepted alongside `https://`, and every visible profile/link
+  surface opens safely and copies instead of dead-ending when no app can handle it.
+- **Accessible interaction pass** — live-region banners and search counts, labelled
+  message actions, emoji and colour swatches with roles/selected state, larger touch
+  targets, labelled link rows and avatar/cover descriptions.
+- **Schema v4 projection fields** — additive `messages.edit_of`, `messages.forwarded_from`
+  and `messages.edited_at` plus `outbox.message_id` mapping so edit delivery retries
+  update the original message row. The latest-message query now returns the most recent
+  `limit` rows in chronological order instead of the oldest.
+- **Relay landing refresh** — turquoise landing page with accessible focus states,
+  explicit app-open and copy fallbacks, and absolute short-link generation from request
+  origin when no public URL is configured.
+- **Engine foundation and signed op-log** — new `intouch-engine` crate provides a
+  single-writer async actor, typed commands/events and UniFFI 0.33 Kotlin-ready
+  bindings while the JNI JSON bridge remains operational. Vault schema v5 adds
+  canonical Ed25519-signed operations, deterministic message/edit/delete/status/reaction
+  projections, FTS5 search, `ops_since`/`import_ops`, transactional import and
+  `rebuild_projections()` verification.
+- **Headless background session** — Android `BackgroundUnlock` Keystore wrapper,
+  short-lived `unlock_key_headless` sessions with expiry/zeroization, and a
+  UnifiedPush-only receiver with content-free wake hints; idle sync polling removed.
+- **Roadmap adapter seams** — content-addressed encrypted media storage with iroh-blobs
+  and fallback ports, signed device-link/multi-device sync bundles, iroh/PKARR/relay
+  transport-discovery seams, local group-epoch cipher with OpenMLS/vodozemac ports,
+  and signed LiveKit call-invite/lifecycle models. ADRs 0006–0008 document the public
+  HTTPS relay, UnifiedPush-only and iroh/PKARR metadata decisions.
+
+### Changed
+
+- **Turquoise Tide palette** — turquoise (`#2DD4BF`) replaces lime across Android
+  Material themes, launcher artwork, profile/space defaults, relay landing page, site
+  and documentation. Dark and light schemes use turquoise-tinted surfaces with iris,
+  mint and amber support tones.
+- Workspace and Android version `0.5.0` (versionCode 5).
+- Profile and Space default accents now `#2DD4BF`.
+
+### Fixed
+
+- `Vault::list_messages` now returns the newest messages for a limit, preventing new
+  messages from disappearing out of long conversations and the bootstrap window.
+- `RelayClient::resolve_short` keeps an explicit host port when resolving shared links.
+- Profile links and websites are clickable with accessibility labels; invite cards are
+  tappable to copy and `http://` links are routed from Android intents.
+- Relay landing pages no longer auto-redirect; opening the app is a deliberate tap with
+  install and copy fallbacks.
+
+### Known limitations
+
+- `DEFAULT_RELAY_URL` still points at localhost for development; a public HTTPS relay
+  deployment is required before out-of-box default delivery can be claimed.
+- Real iroh/PKARR runtimes, OpenMLS/vodozemac production adapters, the LiveKit token
+  bridge and the on-device UnifiedPush distributor connector remain deployment/CI-gated;
+  tested ports and local fallbacks ship in their place.
+- Android changes in this release were built in CI; local Gradle/APK builds are not
+  available in the restricted development container.
+
 ## [0.4.0] — 2026-12-31
 
 Product milestone: **InTouch v0.4 — Trust Spine**.
@@ -57,9 +129,6 @@ Product milestone: **InTouch v0.4 — Trust Spine**.
 - No OpenMLS, iroh, PKARR/DHT or double-ratchet adapter ships in this release; the
   ports and protocol negotiation are ready for them.
 - Durable per-message reaction records are not stored yet; emoji are sent as content.
-- Full Android Gradle compilation was not available in the build environment used for
-  this change set; Kotlin changes were statically reviewed against the existing
-  Compose Material 3 usage.
 
 ## [0.3.0] — 2026-12-11
 

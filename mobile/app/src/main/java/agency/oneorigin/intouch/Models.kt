@@ -86,10 +86,14 @@ data class Message(
     val status: String,
     val file: FileAttachment? = null,
     val replyTo: String? = null,
+    val editOf: String? = null,
+    val forwardedFrom: String? = null,
+    val editedAt: Instant? = null,
 ) {
     val outgoing: Boolean get() = direction == Direction.Out
     val queued: Boolean get() = outgoing && status == "queued"
     val failed: Boolean get() = outgoing && status == "failed"
+    val edited: Boolean get() = editedAt != null
     val text: String get() = file?.name ?: body
 }
 
@@ -112,12 +116,25 @@ enum class AvatarMode(val wire: String) {
 
 data class Avatar(
     val mode: AvatarMode = AvatarMode.Gradient,
-    val color: String = "#B4E82F",
+    val color: String = "#2DD4BF",
     val photo: String? = null,
     val scale: Float = 1f,
     val offsetX: Float = 0f,
     val offsetY: Float = 0f,
     val presence: String = "active",
+)
+
+/**
+ * Cover/banner presentation. It shares the same mode, colour and non-destructive
+ * photo focus model as [Avatar], so profile and cover editing behave the same.
+ */
+data class Cover(
+    val mode: AvatarMode = AvatarMode.Gradient,
+    val color: String = "#2DD4BF",
+    val photo: String? = null,
+    val scale: Float = 1f,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
 )
 
 data class ProfileLink(
@@ -134,6 +151,7 @@ data class Profile(
     val location: String,
     val website: String,
     val avatar: Avatar,
+    val cover: Cover = Cover(),
     val links: List<ProfileLink>,
     val updatedAt: Instant,
 ) {
@@ -158,6 +176,14 @@ data class Profile(
             put("offset_x", avatar.offsetX.toDouble())
             put("offset_y", avatar.offsetY.toDouble())
             put("presence", avatar.presence)
+        })
+        put("cover", JSONObject().apply {
+            put("mode", cover.mode.wire)
+            put("color", cover.color)
+            cover.photo?.let { put("photo", it) }
+            put("scale", cover.scale.toDouble())
+            put("offset_x", cover.offsetX.toDouble())
+            put("offset_y", cover.offsetY.toDouble())
         })
         put("links", JSONArray().apply {
             links.forEach { link ->
@@ -381,17 +407,31 @@ fun JSONObject.toMessage(): Message {
         status = optString("status", "sent"),
         file = file,
         replyTo = optString("reply_to").takeIf { it.isNotBlank() && it != "null" },
+        editOf = optString("edit_of").takeIf { it.isNotBlank() && it != "null" },
+        forwardedFrom = optString("forwarded_from").takeIf { it.isNotBlank() && it != "null" },
+        editedAt = optString("edited_at")
+            .takeIf { it.isNotBlank() && it != "null" }
+            ?.let(::parseInstant),
     )
 }
 
 fun JSONObject.toAvatar(): Avatar = Avatar(
     mode = AvatarMode.from(optString("mode", "gradient")),
-    color = optString("color", "#B4E82F"),
+    color = optString("color", "#2DD4BF"),
     photo = optString("photo").takeIf { it.isNotBlank() },
     scale = optDouble("scale", 1.0).toFloat(),
     offsetX = optDouble("offset_x", 0.0).toFloat(),
     offsetY = optDouble("offset_y", 0.0).toFloat(),
     presence = optString("presence", "active"),
+)
+
+fun JSONObject.toCover(): Cover = Cover(
+    mode = AvatarMode.from(optString("mode", "gradient")),
+    color = optString("color", "#2DD4BF"),
+    photo = optString("photo").takeIf { it.isNotBlank() },
+    scale = optDouble("scale", 1.0).toFloat(),
+    offsetX = optDouble("offset_x", 0.0).toFloat(),
+    offsetY = optDouble("offset_y", 0.0).toFloat(),
 )
 
 fun JSONObject.toProfile(): Profile = Profile(
@@ -403,6 +443,7 @@ fun JSONObject.toProfile(): Profile = Profile(
     location = optString("location"),
     website = optString("website"),
     avatar = optJSONObject("avatar")?.toAvatar() ?: Avatar(),
+    cover = optJSONObject("cover")?.toCover() ?: Cover(),
     links = optJSONArray("links").mapObjects { link ->
         ProfileLink(
             label = link.optString("label"),
@@ -435,7 +476,7 @@ fun JSONObject.toSpaceSummary(): SpaceSummary = SpaceSummary(
     name = optString("name", "Space"),
     handle = optString("handle"),
     description = optString("description"),
-    color = optString("color", "#B4E82F"),
+    color = optString("color", "#2DD4BF"),
     role = optString("role", "member"),
     memberCount = optInt("member_count"),
     channelCount = optInt("channel_count"),
@@ -508,7 +549,7 @@ fun JSONObject.toSpaceView(): SpaceView = SpaceView(
     name = optString("name", "Space"),
     handle = optString("handle"),
     description = optString("description"),
-    color = optString("color", "#B4E82F"),
+    color = optString("color", "#2DD4BF"),
     ownerId = optString("owner_id"),
     role = optString("role", "member"),
     visibility = optString("visibility", "private"),

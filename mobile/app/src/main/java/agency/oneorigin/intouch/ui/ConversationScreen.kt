@@ -19,8 +19,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -44,6 +46,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -52,6 +55,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -71,6 +75,12 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -164,6 +174,9 @@ fun ConversationScreen(
     onBack: () -> Unit,
     onSend: (String, String?, () -> Unit) -> Unit,
     onDelete: (Message) -> Unit,
+    onEdit: (Message, String, () -> Unit) -> Unit,
+    onForward: (Contact, Message, () -> Unit) -> Unit,
+    contacts: List<Contact>,
     onSendFile: (Uri) -> Unit,
     onOpenFile: (Message) -> Unit,
     onInfo: () -> Unit,
@@ -174,6 +187,8 @@ fun ConversationScreen(
     var searchOpen by rememberSaveable(contact.id) { mutableStateOf(false) }
     var query by rememberSaveable(contact.id) { mutableStateOf("") }
     var replyToId by rememberSaveable(contact.id) { mutableStateOf<String?>(null) }
+    var editingId by rememberSaveable(contact.id) { mutableStateOf<String?>(null) }
+    var forwardingId by rememberSaveable(contact.id) { mutableStateOf<String?>(null) }
     var selectedId by rememberSaveable(contact.id) { mutableStateOf<String?>(null) }
     var emojiOpen by rememberSaveable(contact.id) { mutableStateOf(false) }
 
@@ -202,6 +217,8 @@ fun ConversationScreen(
     }
     val showIntro = !searching
     val replyingTo = replyToId?.let { messagesById[it] }
+    val editing = editingId?.let { messagesById[it] }
+    val forwarding = forwardingId?.let { messagesById[it] }
     val selected = selectedId?.let { messagesById[it] }
     val maxBubble = (LocalConfiguration.current.screenWidthDp * 0.80f).dp
     val nearBottom by remember {
@@ -209,8 +226,10 @@ fun ConversationScreen(
     }
     var wasNearBottom by remember(contact.id) { mutableStateOf(true) }
 
-    LaunchedEffect(replyToId, messagesById) {
+    LaunchedEffect(replyToId, editingId, forwardingId, selectedId, messagesById) {
         if (replyToId != null && replyingTo == null) replyToId = null
+        if (editingId != null && editing == null) editingId = null
+        if (forwardingId != null && forwarding == null) forwardingId = null
         if (selectedId != null && selected == null) selectedId = null
     }
 
@@ -327,8 +346,29 @@ fun ConversationScreen(
                 MessageActionBar(
                     onReply = {
                         replyToId = message.id
+                        editingId = null
                         selectedId = null
                         emojiOpen = false
+                    },
+                    onEdit = if (message.outgoing && message.file == null) {
+                        {
+                            replyToId = null
+                            editingId = message.id
+                            forwardingId = null
+                            selectedId = null
+                            emojiOpen = false
+                            onDraftChange(message.body)
+                        }
+                    } else {
+                        null
+                    },
+                    onForward = if (message.file == null) {
+                        {
+                            forwardingId = message.id
+                            selectedId = null
+                        }
+                    } else {
+                        null
                     },
                     onCopy = {
                         clipboard.setText(AnnotatedString(message.file?.name ?: message.body))
@@ -343,22 +383,49 @@ fun ConversationScreen(
             }
         }
 
+        forwarding?.let { message ->
+            ForwardDialog(
+                message = message,
+                contacts = contacts,
+                currentPeerId = contact.id,
+                onForward = { target ->
+                    forwardingId = null
+                    onForward(target, message) {}
+                },
+                onDismiss = { forwardingId = null },
+            )
+        }
+
         Composer(
             contactName = contact.displayName,
             value = draft,
             onValueChange = onDraftChange,
             replyingTo = replyingTo,
             onCancelReply = { replyToId = null },
+            editing = editing,
+            onCancelEdit = {
+                editingId = null
+                onDraftChange("")
+            },
             emojiOpen = emojiOpen,
             onToggleEmoji = { emojiOpen = !emojiOpen },
             onPickEmoji = { emoji -> onDraftChange(draft + emoji) },
             onSend = {
                 val body = draft.trim()
                 if (body.isNotEmpty()) {
-                    val replyId = replyingTo?.id
-                    onSend(body, replyId) {
-                        replyToId = null
-                        emojiOpen = false
+                    val editingMessage = editing
+                    if (editingMessage != null) {
+                        onEdit(editingMessage, body) {
+                            editingId = null
+                            replyToId = null
+                            emojiOpen = false
+                        }
+                    } else {
+                        val replyId = replyingTo?.id
+                        onSend(body, replyId) {
+                            replyToId = null
+                            emojiOpen = false
+                        }
                     }
                 }
             },
@@ -390,6 +457,10 @@ private fun ScrollToLatestPill(
             shadowElevation = 2.dp,
             modifier = Modifier
                 .clip(CircleShape)
+                .semantics {
+                    role = Role.Button
+                    contentDescription = "Jump to latest messages"
+                }
                 .clickable(onClick = onClick),
         ) {
             Row(
@@ -559,7 +630,9 @@ private fun SearchBar(
                             text = "$resultCount ${if (resultCount == 1) "match" else "matches"}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 8.dp),
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp)
+                                .semantics { liveRegion = LiveRegionMode.Polite },
                         )
                     }
                     if (query.isNotEmpty()) {
@@ -743,7 +816,7 @@ private fun MessageRow(
             modifier = Modifier.widthIn(max = maxWidth),
         ) {
             val borderModifier = when {
-                selected -> Modifier.border(1.5.dp, colors.lime, shape)
+                selected -> Modifier.border(1.5.dp, colors.turquoise, shape)
                 !outgoing -> Modifier.border(1.dp, colors.hairline, shape)
                 else -> Modifier
             }
@@ -754,6 +827,8 @@ private fun MessageRow(
                 modifier = Modifier
                     .then(borderModifier)
                     .combinedClickable(
+                        onClickLabel = if (message.file != null) "Open attachment" else "Select message",
+                        onLongClickLabel = "Select message",
                         onClick = {
                             if (message.file != null) onOpenFile(message) else onToggleSelected()
                         },
@@ -763,6 +838,15 @@ private fun MessageRow(
                 Column(
                     Modifier.padding(start = 14.dp, end = 12.dp, top = 9.dp, bottom = 7.dp),
                 ) {
+                    message.forwardedFrom?.let { origin ->
+                        Text(
+                            text = "Forwarded from $origin",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = baseContent.copy(alpha = 0.72f),
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(bottom = 5.dp),
+                        )
+                    }
                     if (replyTo != null) {
                         Surface(
                             color = quoteContainer,
@@ -846,7 +930,7 @@ private fun MessageRow(
                         val jumbo = isJumboEmoji(message.body)
                         Text(
                             text = if (searchQuery.isNotEmpty()) {
-                                highlightMatches(message.body, searchQuery, colors.lime.copy(alpha = 0.30f))
+                                highlightMatches(message.body, searchQuery, colors.turquoise.copy(alpha = 0.30f))
                             } else {
                                 AnnotatedString(message.body)
                             },
@@ -892,7 +976,11 @@ private fun MessageRow(
                             )
                         }
                         Text(
-                            text = message.createdAt.timeLabel(),
+                            text = if (message.edited) {
+                                "${message.createdAt.timeLabel()} · edited"
+                            } else {
+                                message.createdAt.timeLabel()
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             fontSize = 10.sp,
                             color = if (outgoing) {
@@ -964,8 +1052,81 @@ private fun highlightMatches(text: String, query: String, highlight: Color): Ann
 }
 
 @Composable
+private fun ForwardDialog(
+    message: Message,
+    contacts: List<Contact>,
+    currentPeerId: String,
+    onForward: (Contact) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Forward message") },
+        text = {
+            Column {
+                Text(
+                    text = message.body.replace('\n', ' ').take(140),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(10.dp))
+                if (contacts.isEmpty()) {
+                    Text(
+                        "Add a verified contact first, then forward this message.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                } else {
+                    LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                        items(contacts, key = { it.id }) { target ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics {
+                                        role = Role.Button
+                                        contentDescription = "Forward to ${target.displayName}" +
+                                            if (target.id == currentPeerId) ", current conversation" else ""
+                                    }
+                                    .clickable { onForward(target) }
+                                    .padding(vertical = 10.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Avatar(name = target.displayName, id = target.id, size = 36.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        target.displayName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        if (target.id == currentPeerId) "This conversation" else target.handle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
 private fun MessageActionBar(
     onReply: () -> Unit,
+    onEdit: (() -> Unit)?,
+    onForward: (() -> Unit)?,
     onCopy: () -> Unit,
     onDelete: () -> Unit,
     onClose: () -> Unit,
@@ -979,6 +1140,12 @@ private fun MessageActionBar(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             MessageActionChip(InTouchIcons.Reply, "Reply", onClick = onReply)
+            if (onEdit != null) {
+                MessageActionChip(InTouchIcons.Edit, "Edit", onClick = onEdit)
+            }
+            if (onForward != null) {
+                MessageActionChip(InTouchIcons.Forward, "Forward", onClick = onForward)
+            }
             MessageActionChip(InTouchIcons.ContentCopy, "Copy", onClick = onCopy)
             MessageActionChip(
                 icon = InTouchIcons.Delete,
@@ -1009,10 +1176,17 @@ private fun MessageActionChip(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         shape = CircleShape,
-        modifier = Modifier.clip(CircleShape).clickable(onClick = onClick),
+        modifier = Modifier
+            .clip(CircleShape)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 44.dp)
+            .semantics {
+                role = Role.Button
+                contentDescription = label
+            }
+            .clickable(onClick = onClick),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -1034,6 +1208,8 @@ private fun Composer(
     onValueChange: (String) -> Unit,
     replyingTo: Message?,
     onCancelReply: () -> Unit,
+    editing: Message?,
+    onCancelEdit: () -> Unit,
     emojiOpen: Boolean,
     onToggleEmoji: () -> Unit,
     onPickEmoji: (String) -> Unit,
@@ -1048,7 +1224,49 @@ private fun Composer(
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(Modifier.fillMaxWidth()) {
-            AnimatedVisibility(visible = replyingTo != null) {
+            AnimatedVisibility(visible = editing != null) {
+                editing?.let {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 8.dp, top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Editing message",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Send to save the edit for both sides",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f),
+                                    )
+                                }
+                                IconButton(onClick = onCancelEdit, modifier = Modifier.size(40.dp)) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Cancel editing",
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            AnimatedVisibility(visible = replyingTo != null && editing == null) {
                 replyingTo?.let { reply ->
                     Row(
                         modifier = Modifier
@@ -1134,8 +1352,12 @@ private fun Composer(
                             items(quickEmojis) { emoji ->
                                 Box(
                                     modifier = Modifier
-                                        .size(42.dp)
+                                        .size(46.dp)
                                         .clip(CircleShape)
+                                        .semantics {
+                                            role = Role.Button
+                                            contentDescription = "Insert $emoji"
+                                        }
                                         .clickable { onPickEmoji(emoji) },
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -1190,10 +1412,10 @@ private fun Composer(
                                 ) {
                                     if (value.isEmpty()) {
                                         Text(
-                                            text = if (replyingTo != null) {
-                                                "Write a reply…"
-                                            } else {
-                                                "Message"
+                                            text = when {
+                                                editing != null -> "Edit message…"
+                                                replyingTo != null -> "Write a reply…"
+                                                else -> "Message"
                                             },
                                             style = MaterialTheme.typography.bodyLarge,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),

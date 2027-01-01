@@ -57,7 +57,7 @@ pub struct Avatar {
 }
 
 fn default_accent() -> String {
-    "#B4E82F".into()
+    "#2DD4BF".into()
 }
 
 fn default_scale() -> f32 {
@@ -78,6 +78,38 @@ impl Default for Avatar {
             offset_x: 0.0,
             offset_y: 0.0,
             presence: default_presence(),
+        }
+    }
+}
+
+/// Cover/banner presentation state. It shares the same non-destructive photo,
+/// colour, zoom and pan model as [`Avatar`] so every picture surface in a
+/// product can reuse one behaviour and one picker.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Cover {
+    #[serde(default)]
+    pub mode: AvatarMode,
+    #[serde(default = "default_accent")]
+    pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo: Option<String>,
+    #[serde(default = "default_scale")]
+    pub scale: f32,
+    #[serde(default)]
+    pub offset_x: f32,
+    #[serde(default)]
+    pub offset_y: f32,
+}
+
+impl Default for Cover {
+    fn default() -> Self {
+        Self {
+            mode: AvatarMode::Gradient,
+            color: default_accent(),
+            photo: None,
+            scale: 1.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
         }
     }
 }
@@ -109,6 +141,8 @@ pub struct Profile {
     #[serde(default)]
     pub avatar: Avatar,
     #[serde(default)]
+    pub cover: Cover,
+    #[serde(default)]
     pub links: Vec<ProfileLink>,
     pub updated_at: DateTime<Utc>,
 }
@@ -125,6 +159,7 @@ impl Profile {
             location: String::new(),
             website: String::new(),
             avatar: Avatar::default(),
+            cover: Cover::default(),
             links: Vec::new(),
             updated_at: identity.created_at(),
         }
@@ -149,18 +184,12 @@ impl Profile {
             "active" | "away" | "focus" | "offline" => self.avatar.presence,
             _ => "active".into(),
         };
-        if let Some(photo) = &self.avatar.photo {
-            if photo.trim().is_empty() || photo.len() > 512 || photo.contains('\0') {
-                return Err(Error::InvalidProfile("invalid avatar photo path".into()));
-            }
-            if self.avatar.mode != AvatarMode::Photo {
-                // Keep the path for easy mode switching, but it is not shown.
-            }
-        } else if self.avatar.mode == AvatarMode::Photo {
-            return Err(Error::InvalidProfile(
-                "a photo avatar needs a photo path".into(),
-            ));
-        }
+        sanitise_picture(&self.avatar.mode, self.avatar.photo.as_deref(), "avatar")?;
+        self.cover.color = validate_color(&self.cover.color)?;
+        self.cover.scale = self.cover.scale.clamp(1.0, 4.0);
+        self.cover.offset_x = self.cover.offset_x.clamp(-1.0, 1.0);
+        self.cover.offset_y = self.cover.offset_y.clamp(-1.0, 1.0);
+        sanitise_picture(&self.cover.mode, self.cover.photo.as_deref(), "cover")?;
 
         if self.links.len() > MAX_LINKS {
             return Err(Error::InvalidProfile(format!(
@@ -188,6 +217,19 @@ impl Profile {
         let _ = identity;
         Ok(self)
     }
+}
+
+fn sanitise_picture(mode: &AvatarMode, photo: Option<&str>, kind: &str) -> Result<()> {
+    if let Some(photo) = photo {
+        if photo.trim().is_empty() || photo.len() > 512 || photo.contains('\0') {
+            return Err(Error::InvalidProfile(format!("invalid {kind} photo path")));
+        }
+    } else if *mode == AvatarMode::Photo {
+        return Err(Error::InvalidProfile(format!(
+            "a photo {kind} needs a photo path"
+        )));
+    }
+    Ok(())
 }
 
 fn trimmed(value: &str, limit: usize, field: &str) -> Result<String> {
@@ -263,6 +305,21 @@ mod tests {
         assert_eq!(profile.status, "hello");
         assert_eq!(profile.website, "https://example.com");
         assert_eq!(profile.links.len(), 1);
+        assert_eq!(profile.cover.color, "#2DD4BF");
+        assert_eq!(profile.avatar.color, "#2DD4BF");
+    }
+
+    #[test]
+    fn cover_photo_state_is_sanitised() {
+        let identity = Identity::new("alice", "Alice").unwrap();
+        let mut profile = Profile::for_identity(&identity);
+        profile.cover.mode = AvatarMode::Photo;
+        assert!(profile.clone().sanitised(&identity).is_err());
+        profile.cover.photo = Some("/tmp/cover.jpg".into());
+        profile.cover.scale = 99.0;
+        let saved = profile.sanitised(&identity).unwrap();
+        assert_eq!(saved.cover.scale, 4.0);
+        assert_eq!(saved.cover.photo.as_deref(), Some("/tmp/cover.jpg"));
     }
 
     #[test]

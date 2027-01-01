@@ -130,6 +130,118 @@ pub async fn send_message_with_reply(
     })
 }
 
+/// Edit one of our own outgoing messages and deliver the encrypted edit.
+///
+/// The edit is sealed as a structured payload carrying `edit_of`; the local
+/// projection updates immediately and the outbox maps delivery state back onto
+/// the original message row.
+pub async fn edit_message(
+    vault: &Vault,
+    contact: &Contact,
+    target_id: Uuid,
+    body: &str,
+    relay_override: Option<&str>,
+) -> Result<SendOutcome> {
+    let target = vault
+        .message_by_id(target_id)?
+        .ok_or_else(|| crate::Error::NotFound("message not found".into()))?;
+    if target.peer_id != contact.id || target.direction != MessageDirection::Out {
+        return Err(crate::Error::PermissionDenied(
+            "only your own message in this conversation can be edited".into(),
+        ));
+    }
+    let payload = MessagePayload::new_edit(body, target_id)?;
+    let sealed = payload.to_json()?;
+    let envelope =
+        Envelope::seal_with_type(vault.identity(), contact, &sealed, MESSAGE_CONTENT_TYPE)?;
+    let relay_url = relay_override
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(&contact.relay_url)
+        .to_string();
+
+    let mut message =
+        vault.apply_outgoing_edit(contact, target_id, &payload.body, &envelope, "queued")?;
+    vault.enqueue_outbox_for_message(&envelope, &relay_url, target_id)?;
+
+    let error = match RelayClient::new(&relay_url) {
+        Ok(client) => match client.post_envelope(&envelope).await {
+            Ok(()) => {
+                vault.mark_outbox_sent(envelope.id())?;
+                message.status = "sent".into();
+                None
+            }
+            Err(error) => {
+                vault.mark_outbox_failed(envelope.id(), &error.to_string())?;
+                Some(error.to_string())
+            }
+        },
+        Err(error) => {
+            vault.mark_outbox_failed(envelope.id(), &error.to_string())?;
+            Some(error.to_string())
+        }
+    };
+
+    Ok(SendOutcome {
+        delivered: error.is_none(),
+        error,
+        message,
+    })
+}
+
+/// Forward a text message into another verified conversation.
+pub async fn forward_message(
+    vault: &Vault,
+    contact: &Contact,
+    body: &str,
+    forwarded_from: Option<&str>,
+    relay_override: Option<&str>,
+) -> Result<SendOutcome> {
+    let payload = MessagePayload::new_forward(body, forwarded_from)?;
+    let sealed = payload.to_json()?;
+    let envelope =
+        Envelope::seal_with_type(vault.identity(), contact, &sealed, MESSAGE_CONTENT_TYPE)?;
+    let relay_url = relay_override
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(&contact.relay_url)
+        .to_string();
+
+    let mut message = vault.insert_outgoing_with_metadata(
+        contact,
+        &payload.body,
+        &envelope,
+        "queued",
+        None,
+        payload.forwarded_from.clone(),
+    )?;
+    vault.enqueue_outbox(&envelope, &relay_url)?;
+
+    let error = match RelayClient::new(&relay_url) {
+        Ok(client) => match client.post_envelope(&envelope).await {
+            Ok(()) => {
+                vault.mark_outbox_sent(envelope.id())?;
+                message.status = "sent".into();
+                None
+            }
+            Err(error) => {
+                vault.mark_outbox_failed(envelope.id(), &error.to_string())?;
+                Some(error.to_string())
+            }
+        },
+        Err(error) => {
+            vault.mark_outbox_failed(envelope.id(), &error.to_string())?;
+            Some(error.to_string())
+        }
+    };
+
+    Ok(SendOutcome {
+        delivered: error.is_none(),
+        error,
+        message,
+    })
+}
+
 /// Encrypt, upload and deliver one file to a verified contact.
 ///
 /// The ciphertext is stored under a random identifier on the contact's relay.

@@ -396,7 +396,7 @@ private fun UnlockHero(
         Box(
             Modifier
                 .size(96.dp)
-                .border(1.5.dp, LocalInTouchColors.current.lime.copy(alpha = 0.55f), CircleShape)
+                .border(1.5.dp, LocalInTouchColors.current.turquoise.copy(alpha = 0.55f), CircleShape)
                 .padding(7.dp)
                 .background(
                     Brush.linearGradient(
@@ -412,7 +412,7 @@ private fun UnlockHero(
             Text(
                 text = initials,
                 style = MaterialTheme.typography.headlineMedium,
-                color = LocalInTouchColors.current.lime,
+                color = LocalInTouchColors.current.turquoise,
                 fontWeight = FontWeight.SemiBold,
             )
         }

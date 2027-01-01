@@ -12,7 +12,7 @@ use crate::encoding::identity_id_decode;
 use crate::error::{Error, Result};
 
 /// Stable, cryptographic InTouch identifier derived from an Ed25519 public key.
-#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct IdentityId(String);
 

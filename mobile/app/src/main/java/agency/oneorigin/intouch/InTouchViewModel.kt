@@ -8,7 +8,6 @@ import android.webkit.MimeTypeMap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -74,17 +73,9 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
             }
             _state.update { it.copy(loading = false, hasVault = exists) }
         }
-        // Quiet background polling keeps notifications useful without a
-        // resident service: it only runs while the vault is unlocked.
-        viewModelScope.launch {
-            while (true) {
-                delay(45_000)
-                val current = _state.value
-                if (current.phase == Phase.Unlocked && current.hasVault && !current.syncing) {
-                    sync(silent = true)
-                }
-            }
-        }
+        // No idle polling loop: wake-ups come from the UnifiedPush receiver
+        // (short-lived headless session) or explicit user actions. Relays stay
+        // authoritative and envelopes are always verified on sync.
     }
 
     fun createIdentity(
@@ -113,6 +104,8 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
                         lastSynced = Instant.now(),
                     )
                 }
+                SessionState.foregroundUnlocked = true
+                session.backgroundSessionExpiresAt = 0L
                 banner("Your identity is ready. Invite someone you trust.", Tone.Success)
             }.onFailure { fail(it) }
         }
@@ -126,6 +119,8 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
                 api.call("unlock") { put("passphrase", passphrase) }
             }.onSuccess { data ->
                 applyBootstrap(data)
+                SessionState.foregroundUnlocked = true
+                session.backgroundSessionExpiresAt = 0L
                 _state.update {
                     it.copy(
                         busy = false,
@@ -142,7 +137,10 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
      * the JNI bridge and never written to disk by the app.
      */
     fun unlockWithKey(key: ByteArray, onResult: (Boolean) -> Unit = {}) {
-        if (_state.value.busy) return
+        if (_state.value.busy) {
+            key.fill(0)
+            return
+        }
         _state.update { it.copy(busy = true) }
         viewModelScope.launch {
             runCatching {
@@ -150,9 +148,15 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
                     key,
                     Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP,
                 )
-                api.call("unlock_key") { put("key", encoded) }
+                try {
+                    api.call("unlock_key") { put("key", encoded) }
+                } finally {
+                    key.fill(0)
+                }
             }.onSuccess { data ->
                 applyBootstrap(data)
+                SessionState.foregroundUnlocked = true
+                session.backgroundSessionExpiresAt = 0L
                 _state.update {
                     it.copy(
                         busy = false,
@@ -188,6 +192,8 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
     fun lock() {
         viewModelScope.launch {
             runCatching { api.call("lock") }
+            SessionState.foregroundUnlocked = false
+            session.backgroundSessionExpiresAt = 0L
             _state.update {
                 it.copy(
                     phase = Phase.Locked,
@@ -215,9 +221,14 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
     fun resetVault() {
         viewModelScope.launch {
             runCatching { api.call("lock") }
+            SessionState.foregroundUnlocked = false
             withContext(Dispatchers.IO) {
                 File(home).deleteRecursively()
                 File(getApplication<Application>().filesDir, "avatars").deleteRecursively()
+            }
+            runCatching {
+                QuickUnlock(session).clear()
+                BackgroundUnlock(session).clear()
             }
             session.resetForFreshStart()
             _state.value = AppState(loading = false, hasVault = false)
@@ -255,6 +266,9 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
         body: String,
         replyTo: String? = null,
         onSent: () -> Unit,
+        editOf: String? = null,
+        forward: Boolean = false,
+        forwardedFrom: String? = null,
     ) {
         val trimmed = body.trim()
         if (trimmed.isEmpty() || _state.value.busy) return
@@ -265,20 +279,30 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
                     put("peer_id", peerId)
                     put("body", trimmed)
                     if (!replyTo.isNullOrBlank()) put("reply_to", replyTo)
+                    if (!editOf.isNullOrBlank()) put("edit_of", editOf)
+                    if (forward) {
+                        put("forward", true)
+                        if (!forwardedFrom.isNullOrBlank()) put("forwarded_from", forwardedFrom)
+                    }
                 }
             }.onSuccess { data ->
                 onSent()
                 val delivered = data.optBoolean("delivered", false)
                 val error = data.optString("error", "")
+                val verb = when {
+                    editOf != null -> "Edit"
+                    forward -> "Forward"
+                    else -> "Message"
+                }
                 refreshNow()
                 _state.update { state ->
                     state.copy(busy = false, drafts = state.drafts - peerId)
                 }
                 if (delivered) {
-                    banner("Delivered via relay.", Tone.Success)
+                    banner("$verb delivered via relay.", Tone.Success)
                 } else {
                     banner(
-                        "Encrypted and queued. Sync when the relay is reachable." +
+                        "$verb encrypted and queued. Sync when the relay is reachable." +
                             if (error.isNotBlank()) " ($error)" else "",
                         Tone.Info,
                     )
@@ -286,6 +310,22 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
             }.onFailure { fail(it) }
         }
     }
+
+    /** Edit one of our own messages with an encrypted replacement envelope. */
+    fun editMessage(
+        peerId: String,
+        messageId: String,
+        body: String,
+        onSent: () -> Unit,
+    ) = send(peerId, body, onSent = onSent, editOf = messageId)
+
+    /** Forward a message into another verified conversation. */
+    fun forwardMessage(
+        peerId: String,
+        body: String,
+        forwardedFrom: String?,
+        onSent: () -> Unit,
+    ) = send(peerId, body, onSent = onSent, forward = true, forwardedFrom = forwardedFrom)
 
     /** Remove a message from this device's vault (remote copies stay intact). */
     fun deleteMessage(messageId: String, onDone: () -> Unit = {}) {
@@ -482,14 +522,20 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
      * Resolve a short link to its signed payload so the app can route it to
      * either a contact invitation or a Space invitation.
      */
-    fun resolveLink(link: String, onResult: (String) -> Unit) {
+    fun resolveLink(link: String, onResult: (String?) -> Unit) {
         val trimmed = link.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty()) {
+            onResult(null)
+            return
+        }
         viewModelScope.launch {
             runCatching {
                 api.call("resolve_link") { put("link", trimmed) }
-            }.onSuccess { data -> onResult(data.optString("uri", trimmed)) }
-                .onFailure { onResult(trimmed) }
+            }.onSuccess { data ->
+                onResult(data.optString("uri").takeIf { it.isNotBlank() })
+            }.onFailure {
+                onResult(null)
+            }
         }
     }
 
@@ -783,6 +829,23 @@ class InTouchViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
                 .onFailure { banner(it.message ?: "Relay is unreachable.", Tone.Error) }
+        }
+    }
+
+    /**
+     * Queue one event-driven background sync using the Keystore-wrapped
+     * background key and a short-lived native session. Does not reveal data in
+     * the UI state when the foreground vault is locked.
+     */
+    fun wakeSync(ttlSeconds: Long = HeadlessSync.DEFAULT_TTL_SECONDS) {
+        val app = getApplication<Application>()
+        HeadlessSync.run(app, ttlSeconds) { received, error ->
+            if (received > 0 && !AppVisibility.foreground) {
+                Notifications.incoming(app, received)
+            }
+            if (error != null && AppVisibility.foreground) {
+                banner("Background sync: $error", Tone.Info)
+            }
         }
     }
 

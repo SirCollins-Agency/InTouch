@@ -74,7 +74,7 @@ private val slides = listOf(
 fun WelcomeSlides(onDone: () -> Unit) {
     val pager = rememberPagerState(pageCount = { slides.size })
     val scope = rememberCoroutineScope()
-    val lime = LocalInTouchColors.current.lime
+    val turquoise = LocalInTouchColors.current.turquoise
     val last = pager.currentPage == slides.lastIndex
 
     Box(
@@ -128,7 +128,7 @@ fun WelcomeSlides(onDone: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    WelcomeArtwork(slide.art, lime)
+                    WelcomeArtwork(slide.art, turquoise)
                     Spacer(Modifier.height(34.dp))
                     Text(
                         text = slide.title,
@@ -161,7 +161,7 @@ fun WelcomeSlides(onDone: () -> Unit) {
                             .padding(horizontal = 3.dp)
                             .size(width = if (selected) 22.dp else 6.dp, height = 6.dp)
                             .background(
-                                color = if (selected) lime else LocalInTouchColors.current.hairline,
+                                color = if (selected) turquoise else LocalInTouchColors.current.hairline,
                                 shape = CircleShape,
                             ),
                     )
@@ -192,13 +192,13 @@ fun WelcomeSlides(onDone: () -> Unit) {
 }
 
 @Composable
-private fun WelcomeArtwork(kind: WelcomeArt, lime: Color) {
+private fun WelcomeArtwork(kind: WelcomeArt, turquoise: Color) {
     val hairline = LocalInTouchColors.current.hairline
     Canvas(Modifier.size(176.dp)) {
         val w = size.width
         val h = size.height
         val glow = Brush.radialGradient(
-            colors = listOf(lime.copy(alpha = 0.22f), Color.Transparent),
+            colors = listOf(turquoise.copy(alpha = 0.22f), Color.Transparent),
             center = Offset(w / 2f, h / 2f),
             radius = w * 0.62f,
         )
@@ -208,15 +208,15 @@ private fun WelcomeArtwork(kind: WelcomeArt, lime: Color) {
             WelcomeArt.Seal -> {
                 val inset = w * 0.2f
                 drawRoundRect(
-                    color = lime,
+                    color = turquoise,
                     topLeft = Offset(inset, inset),
                     size = Size(w - inset * 2, h - inset * 2),
                     cornerRadius = CornerRadius(w * 0.16f),
                     style = Stroke(width = w * 0.045f),
                 )
-                drawCircle(color = lime, radius = w * 0.13f, center = Offset(w / 2, h * 0.45f))
+                drawCircle(color = turquoise, radius = w * 0.13f, center = Offset(w / 2, h * 0.45f))
                 drawRoundRect(
-                    color = lime,
+                    color = turquoise,
                     topLeft = Offset(w * 0.46f, h * 0.5f),
                     size = Size(w * 0.08f, h * 0.13f),
                     cornerRadius = CornerRadius(w * 0.04f),
@@ -233,14 +233,14 @@ private fun WelcomeArtwork(kind: WelcomeArt, lime: Color) {
                 val r = CornerRadius(w * 0.1f)
                 rotate(-32f, pivot = Offset(w / 2, h / 2)) {
                     drawRoundRect(
-                        color = lime.copy(alpha = 0.9f),
+                        color = turquoise.copy(alpha = 0.9f),
                         topLeft = Offset(w * 0.18f, h * 0.38f),
                         size = Size(w * 0.46f, h * 0.24f),
                         cornerRadius = r,
                         style = Stroke(width = stroke, cap = StrokeCap.Round),
                     )
                     drawRoundRect(
-                        color = lime.copy(alpha = 0.55f),
+                        color = turquoise.copy(alpha = 0.55f),
                         topLeft = Offset(w * 0.38f, h * 0.38f),
                         size = Size(w * 0.46f, h * 0.24f),
                         cornerRadius = r,
@@ -258,12 +258,12 @@ private fun WelcomeArtwork(kind: WelcomeArt, lime: Color) {
                 )
                 centers.forEachIndexed { index, center ->
                     drawCircle(
-                        color = lime.copy(alpha = 0.22f + index * 0.16f),
+                        color = turquoise.copy(alpha = 0.22f + index * 0.16f),
                         radius = r,
                         center = center,
                     )
                 }
-                drawCircle(color = lime, radius = r * 0.34f, center = centers[2])
+                drawCircle(color = turquoise, radius = r * 0.34f, center = centers[2])
             }
         }
     }

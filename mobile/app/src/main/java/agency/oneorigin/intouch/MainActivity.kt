@@ -109,7 +109,11 @@ object IntentBus {
             Intent.ACTION_VIEW -> intent.dataString
             else -> null
         }?.trim()
-        if (!text.isNullOrBlank() && (text.startsWith("intouch://") || text.startsWith("https://"))) {
+        if (!text.isNullOrBlank() &&
+            (text.startsWith("intouch://") ||
+                text.startsWith("https://") ||
+                text.startsWith("http://"))
+        ) {
             _incoming.value = text
         }
     }
@@ -192,12 +196,25 @@ private fun InTouchApp() {
         } else {
             // Short links can point at either a contact or a Space invitation.
             viewModel.resolveLink(link) { resolved ->
-                if (resolved.startsWith("intouch://space/")) {
-                    joinPrefill = resolved
-                    sheet = Sheet.JoinSpace(resolved)
-                } else {
-                    addPrefill = resolved
-                    sheet = Sheet.AddContact
+                when {
+                    resolved == null -> viewModel.announce(
+                        "That link could not be opened. Check the address or paste the full link again.",
+                        Tone.Error,
+                    )
+                    resolved.startsWith("intouch://space/") -> {
+                        joinPrefill = resolved
+                        sheet = Sheet.JoinSpace(resolved)
+                    }
+                    resolved.startsWith("intouch://i/") ||
+                        resolved.startsWith("intouch://v/") ||
+                        resolved.startsWith("intouch://invite/") -> {
+                        addPrefill = resolved
+                        sheet = Sheet.AddContact
+                    }
+                    else -> viewModel.announce(
+                        "This link is not an InTouch invitation. Ask for a fresh invite link.",
+                        Tone.Error,
+                    )
                 }
             }
         }
@@ -256,12 +273,27 @@ private fun InTouchApp() {
         } else {
             viewModel.exportKey(
                 onReady = { key ->
+                    // Keep one copy for the background wrapper; Biometrics wipes
+                    // the original array once the prompt ends. We only enroll
+                    // the background key after biometric enrollment succeeds.
+                    val backgroundCopy = key.copyOf()
                     bio.enroll(key) { ok, message ->
+                        val backgroundReady = if (ok) {
+                            runCatching { BackgroundUnlock(session).enroll(backgroundCopy) }
+                                .getOrDefault(false)
+                        } else {
+                            false
+                        }
+                        backgroundCopy.fill(0)
                         if (ok) {
                             quickUnlockEnabled = true
                             quickUnlockError = null
                             viewModel.announce(
-                                "Quick unlock is on. One touch next time.",
+                                if (backgroundReady) {
+                                    "Quick unlock is on. Background sync is ready."
+                                } else {
+                                    "Quick unlock is on. One touch next time."
+                                },
                                 Tone.Success,
                             )
                         } else {
@@ -382,6 +414,15 @@ private fun InTouchApp() {
                             onDelete = { message ->
                                 viewModel.deleteMessage(message.id)
                             },
+                            onEdit = { message, body, onSent ->
+                                viewModel.editMessage(contact.id, message.id, body, onSent)
+                            },
+                            onForward = { target, message, _ ->
+                                val origin = message.forwardedFrom
+                                    ?: if (message.outgoing) knownName else contact.displayName
+                                viewModel.forwardMessage(target.id, message.body, origin) {}
+                            },
+                            contacts = state.contacts,
                             onSendFile = { uri -> viewModel.sendFile(contact.id, uri) },
                             onOpenFile = { message ->
                                 viewModel.downloadAttachment(message) { file, mime ->

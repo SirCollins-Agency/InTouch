@@ -25,6 +25,7 @@ class Biometrics(
     /** Wrap an unlocked vault key behind a fresh authentication. */
     fun enroll(vaultKey: ByteArray, onResult: (Boolean, String?) -> Unit) {
         val cipher = runCatching { quickUnlock.encryptCipher() }.getOrElse {
+            vaultKey.fill(0)
             onResult(false, "Quick unlock is not available on this device.")
             return
         }
@@ -39,14 +40,17 @@ class Biometrics(
                 runCatching {
                     quickUnlock.save(authCipher, vaultKey)
                 }.onSuccess {
+                    vaultKey.fill(0)
                     session.quickUnlockPrompted = true
                     onResult(true, null)
                 }.onFailure {
+                    vaultKey.fill(0)
                     quickUnlock.clear()
                     onResult(false, "Your key could not be sealed. Try again.")
                 }
             },
             onError = { code, message ->
+                vaultKey.fill(0)
                 if (code == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
                     code == BiometricPrompt.ERROR_USER_CANCELED
                 ) {
@@ -101,6 +105,7 @@ class Biometrics(
 
     fun disable() {
         quickUnlock.clear()
+        BackgroundUnlock(session).clear()
         session.quickUnlockPrompted = true
     }
 

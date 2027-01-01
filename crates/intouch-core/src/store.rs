@@ -13,13 +13,14 @@ use crate::envelope::Envelope;
 use crate::error::{Error, Result};
 use crate::identity::{Identity, IdentityId, PublicIdentity};
 use crate::invite::{Contact, Invite, normalise_relay_url};
+use crate::ops::{MessageOp, OpPayload, Reaction, SignedOp};
 use crate::profile::Profile;
 use crate::space::{
     SPACE_MESSAGE_CONTENT_TYPE, Space, SpaceMessage, SpaceMessageRecord, SpaceSummary,
 };
 
 pub const MIN_PASSPHRASE_LEN: usize = 8;
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 5;
 const MAX_OUTBOX_ATTEMPTS: i64 = 20;
 const OUTBOX_BASE_BACKOFF_SECONDS: i64 = 5;
 const OUTBOX_MAX_BACKOFF_SECONDS: i64 = 3600;
@@ -54,6 +55,12 @@ pub struct StoredMessage {
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_of: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forwarded_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_at: Option<DateTime<Utc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub envelope_json: Option<String>,
 }
@@ -160,12 +167,14 @@ impl Vault {
         initialise_schema(&conn)?;
         migrate_schema(&conn)?;
         let identity = load_identity(&conn)?;
-        Ok(Self {
+        let vault = Self {
             conn,
             identity,
             paths,
             key,
-        })
+        };
+        vault.ensure_legacy_projections()?;
+        Ok(vault)
     }
 
     /// Re-open a vault from an already-derived 256-bit key.
@@ -188,12 +197,14 @@ impl Vault {
         initialise_schema(&conn)?;
         migrate_schema(&conn)?;
         let identity = load_identity(&conn)?;
-        Ok(Self {
+        let vault = Self {
             conn,
             identity,
             paths,
             key: Zeroizing::new(key),
-        })
+        };
+        vault.ensure_legacy_projections()?;
+        Ok(vault)
     }
 
     /// The vault key while unlocked. Callers must treat it as secret and must
@@ -449,10 +460,20 @@ impl Vault {
     pub fn ingest_incoming(&self, envelope: &Envelope, body: &str) -> Result<IngestOutcome> {
         if envelope.content_type() != SPACE_MESSAGE_CONTENT_TYPE {
             let decoded = crate::message::decode_direct_message(envelope.content_type(), body)?;
-            return Ok(IngestOutcome::Direct(self.insert_incoming_with_reply(
+            if let Some(target) = decoded.edit_of {
+                return Ok(IngestOutcome::Direct(self.apply_incoming_edit(
+                    envelope,
+                    target,
+                    &decoded.body,
+                    decoded.forwarded_from,
+                )?));
+            }
+            return Ok(IngestOutcome::Direct(self.insert_incoming_with_metadata(
                 envelope,
                 &decoded.body,
                 decoded.reply_to,
+                None,
+                decoded.forwarded_from,
             )?));
         }
         let payload = SpaceMessage::from_json(body)?;
@@ -596,6 +617,491 @@ impl Vault {
         Ok(contact)
     }
 
+    /// Bring a pre-op-log vault up to date without losing existing history.
+    fn ensure_legacy_projections(&self) -> Result<()> {
+        let op_count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM ops", [], |row| row.get(0))?;
+        let message_count: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))?;
+        if op_count == 0 && message_count > 0 {
+            let mut statement = self.conn.prepare(&format!(
+                "SELECT {MESSAGE_COLUMNS} FROM messages ORDER BY created_at ASC, rowid ASC"
+            ))?;
+            let legacy = statement
+                .query_map([], row_to_message)?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            drop(statement);
+            for message in legacy {
+                let (sequence, prev_hash) = self.op_head()?;
+                let op = SignedOp::new(
+                    &self.identity,
+                    sequence + 1,
+                    prev_hash,
+                    OpPayload::MessageCreate {
+                        message: MessageOp::from_stored(&message),
+                    },
+                )?;
+                self.store_op(&op)?;
+            }
+        }
+        let fts_count: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM messages_fts", [], |row| row.get(0))?;
+        if fts_count != message_count {
+            self.conn.execute("DELETE FROM messages_fts", [])?;
+            let mut statement = self.conn.prepare(&format!(
+                "SELECT {MESSAGE_COLUMNS} FROM messages ORDER BY created_at ASC, rowid ASC"
+            ))?;
+            let messages = statement
+                .query_map([], row_to_message)?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            drop(statement);
+            for message in messages {
+                self.fts_upsert_message(&message)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn op_head(&self) -> Result<(i64, String)> {
+        let head = self
+            .conn
+            .query_row(
+                "SELECT sequence, op_hash FROM ops ORDER BY sequence DESC LIMIT 1",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        Ok(head.unwrap_or((0, String::new())))
+    }
+
+    fn store_op(&self, op: &SignedOp) -> Result<()> {
+        let payload_json = serde_json::to_string(&op.payload)?;
+        self.conn.execute(
+            "INSERT INTO ops (
+                sequence, id, author_id, author_signing_key, prev_hash, op_hash,
+                kind, payload_json, created_at, signature
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                op.sequence,
+                op.id.to_string(),
+                op.author_id.as_str(),
+                op.author_signing_key,
+                op.prev_hash,
+                op.hash(),
+                op.payload.kind(),
+                payload_json,
+                op.created_at.to_rfc3339(),
+                op.signature,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn fts_upsert_message(&self, message: &StoredMessage) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM messages_fts WHERE message_id = ?1",
+            params![message.id.to_string()],
+        )?;
+        self.conn.execute(
+            "INSERT INTO messages_fts (message_id, body, peer_handle) VALUES (?1, ?2, ?3)",
+            params![message.id.to_string(), message.body, message.peer_handle],
+        )?;
+        Ok(())
+    }
+
+    fn fts_delete_message(&self, message_id: Uuid) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM messages_fts WHERE message_id = ?1",
+            params![message_id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Apply one operation to the projected tables. This is the single reducer
+    /// used both by live writes and by [`Self::rebuild_projections`].
+    fn apply_op(&self, op: &SignedOp) -> Result<()> {
+        match &op.payload {
+            OpPayload::MessageCreate { message } => {
+                let stored = message.clone().into_stored();
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO messages (
+                        id, peer_id, peer_handle, direction, body, created_at,
+                        status, reply_to, envelope_json, edit_of, forwarded_from, edited_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    params![
+                        stored.id.to_string(),
+                        stored.peer_id.as_str(),
+                        stored.peer_handle,
+                        match stored.direction {
+                            MessageDirection::In => "in",
+                            MessageDirection::Out => "out",
+                        },
+                        stored.body,
+                        stored.created_at.to_rfc3339(),
+                        stored.status,
+                        stored.reply_to.map(|id| id.to_string()),
+                        stored.envelope_json,
+                        stored.edit_of.map(|id| id.to_string()),
+                        stored.forwarded_from,
+                        stored.edited_at.map(|time| time.to_rfc3339()),
+                    ],
+                )?;
+                self.fts_upsert_message(&stored)?;
+            }
+            OpPayload::MessageEdit {
+                target_id,
+                body,
+                edited_at,
+                envelope_json,
+                status,
+            } => {
+                let changed = if let Some(status) = status {
+                    self.conn.execute(
+                        "UPDATE messages
+                         SET body = ?1, edited_at = ?2,
+                             envelope_json = COALESCE(?3, envelope_json), status = ?4
+                         WHERE id = ?5",
+                        params![
+                            body,
+                            edited_at.to_rfc3339(),
+                            envelope_json,
+                            status,
+                            target_id.to_string()
+                        ],
+                    )?
+                } else {
+                    self.conn.execute(
+                        "UPDATE messages
+                         SET body = ?1, edited_at = ?2,
+                             envelope_json = COALESCE(?3, envelope_json)
+                         WHERE id = ?4",
+                        params![
+                            body,
+                            edited_at.to_rfc3339(),
+                            envelope_json,
+                            target_id.to_string()
+                        ],
+                    )?
+                };
+                if changed > 0
+                    && let Some(message) = self.message_by_id(*target_id)?
+                {
+                    self.fts_upsert_message(&message)?;
+                }
+            }
+            OpPayload::MessageDelete { target_id } => {
+                self.conn.execute(
+                    "DELETE FROM reactions WHERE message_id = ?1",
+                    params![target_id.to_string()],
+                )?;
+                self.conn.execute(
+                    "DELETE FROM messages WHERE id = ?1",
+                    params![target_id.to_string()],
+                )?;
+                self.fts_delete_message(*target_id)?;
+            }
+            OpPayload::MessageStatus { target_id, status } => {
+                self.conn.execute(
+                    "UPDATE messages SET status = ?1 WHERE id = ?2",
+                    params![status, target_id.to_string()],
+                )?;
+            }
+            OpPayload::ReactionSet {
+                message_id,
+                actor_id,
+                emoji,
+            } => {
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO reactions (message_id, actor_id, emoji, created_at)
+                     SELECT ?1, ?2, ?3, ?4
+                     WHERE EXISTS (SELECT 1 FROM messages WHERE id = ?1)",
+                    params![
+                        message_id.to_string(),
+                        actor_id.as_str(),
+                        emoji,
+                        op.created_at.to_rfc3339()
+                    ],
+                )?;
+            }
+            OpPayload::ReactionClear {
+                message_id,
+                actor_id,
+            } => {
+                self.conn.execute(
+                    "DELETE FROM reactions WHERE message_id = ?1 AND actor_id = ?2",
+                    params![message_id.to_string(), actor_id.as_str()],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Append a signed operation and apply it atomically to projections.
+    fn commit_op(&self, payload: OpPayload) -> Result<SignedOp> {
+        self.conn.execute_batch("SAVEPOINT intouch_op;")?;
+        let result = (|| -> Result<SignedOp> {
+            let (sequence, prev_hash) = self.op_head()?;
+            let op = SignedOp::new(&self.identity, sequence + 1, prev_hash, payload)?;
+            self.store_op(&op)?;
+            self.apply_op(&op)?;
+            Ok(op)
+        })();
+        match result {
+            Ok(op) => {
+                self.conn.execute_batch("RELEASE SAVEPOINT intouch_op;")?;
+                Ok(op)
+            }
+            Err(error) => {
+                let _ = self.conn.execute_batch(
+                    "ROLLBACK TO SAVEPOINT intouch_op; RELEASE SAVEPOINT intouch_op;",
+                );
+                Err(error)
+            }
+        }
+    }
+
+    /// Verify every operation signature and the hash chain.
+    pub fn verify_ops(&self) -> Result<usize> {
+        let ops = self.load_ops(0, 100_000)?;
+        let mut previous: Option<SignedOp> = None;
+        for op in &ops {
+            op.verify_after(previous.as_ref())?;
+            previous = Some(op.clone());
+        }
+        Ok(ops.len())
+    }
+
+    fn load_ops(&self, after_sequence: i64, limit: usize) -> Result<Vec<SignedOp>> {
+        let limit = limit.clamp(1, 100_000) as i64;
+        let mut statement = self.conn.prepare(
+            "SELECT payload_json, created_at, sequence, id, author_id, author_signing_key,
+                    prev_hash, signature
+             FROM ops
+             WHERE sequence > ?1
+             ORDER BY sequence ASC LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![after_sequence, limit], row_to_op)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
+    /// Return a page of operations after `sequence` for device/multi-device sync.
+    pub fn ops_since(&self, after_sequence: i64, limit: usize) -> Result<Vec<SignedOp>> {
+        self.load_ops(after_sequence, limit)
+    }
+
+    pub fn ops_count(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM ops", [], |row| row.get(0))?)
+    }
+
+    /// Import operations from another linked device, verifying signatures and
+    /// chain continuity before applying them to local projections.
+    pub fn import_ops(&self, incoming: &[SignedOp]) -> Result<usize> {
+        if incoming.is_empty() {
+            return Ok(0);
+        }
+        self.conn.execute_batch("SAVEPOINT intouch_import;")?;
+        let result = (|| -> Result<usize> {
+            let (mut sequence, mut prev_hash) = self.op_head()?;
+            let mut previous = if sequence == 0 {
+                None
+            } else {
+                let mut statement = self.conn.prepare(
+                    "SELECT payload_json, created_at, sequence, id, author_id,
+                            author_signing_key, prev_hash, signature
+                     FROM ops ORDER BY sequence DESC LIMIT 1",
+                )?;
+                Some(statement.query_row([], row_to_op)?)
+            };
+            let mut applied = 0usize;
+            for op in incoming {
+                if op.sequence <= sequence {
+                    continue;
+                }
+                op.verify_after(previous.as_ref())?;
+                if op.sequence != sequence + 1 || op.prev_hash != prev_hash {
+                    return Err(Error::Vault(
+                        "imported operation does not extend the local chain".into(),
+                    ));
+                }
+                self.store_op(op)?;
+                self.apply_op(op)?;
+                sequence = op.sequence;
+                prev_hash = op.hash();
+                previous = Some(op.clone());
+                applied += 1;
+            }
+            Ok(applied)
+        })();
+        match result {
+            Ok(count) => {
+                self.conn
+                    .execute_batch("RELEASE SAVEPOINT intouch_import;")?;
+                Ok(count)
+            }
+            Err(error) => {
+                let _ = self.conn.execute_batch(
+                    "ROLLBACK TO SAVEPOINT intouch_import; RELEASE SAVEPOINT intouch_import;",
+                );
+                Err(error)
+            }
+        }
+    }
+
+    /// Rebuild every projected table (messages, reactions and the FTS index)
+    /// deterministically from the signed operation log.
+    pub fn rebuild_projections(&self) -> Result<usize> {
+        self.conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let result = (|| -> Result<usize> {
+            self.conn.execute_batch(
+                "DELETE FROM reactions;
+                 DELETE FROM messages;
+                 DELETE FROM messages_fts;",
+            )?;
+            let ops = self.load_ops(0, 100_000)?;
+            let mut previous: Option<SignedOp> = None;
+            for op in &ops {
+                op.verify_after(previous.as_ref())?;
+                self.apply_op(op)?;
+                previous = Some(op.clone());
+            }
+            let message_count: i64 =
+                self.conn
+                    .query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))?;
+            let fts_count: i64 =
+                self.conn
+                    .query_row("SELECT COUNT(*) FROM messages_fts", [], |row| row.get(0))?;
+            if message_count != fts_count {
+                return Err(Error::Vault(format!(
+                    "projection rebuild left {message_count} messages but {fts_count} search rows"
+                )));
+            }
+            Ok(ops.len())
+        })();
+        match result {
+            Ok(count) => {
+                self.conn.execute_batch("COMMIT;")?;
+                Ok(count)
+            }
+            Err(error) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                Err(error)
+            }
+        }
+    }
+
+    /// Search projected message bodies and peer handles using FTS5.
+    pub fn search_messages(&self, query: &str, limit: usize) -> Result<Vec<StoredMessage>> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let limit = limit.clamp(1, 1000) as i64;
+        // Quote the input as a single FTS phrase so punctuation cannot be
+        // interpreted as query syntax or produce a SQLite syntax error.
+        let phrase = format!("\"{}\"", query.replace('"', "\"\""));
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {MESSAGE_COLUMNS}
+             FROM messages
+             WHERE id IN (
+                 SELECT message_id FROM messages_fts WHERE messages_fts MATCH ?1
+             )
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT ?2"
+        ))?;
+        let rows = statement.query_map(params![phrase, limit], row_to_message)?;
+        let mut messages = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+        messages.reverse();
+        Ok(messages)
+    }
+
+    /// List reactions attached to a message in deterministic order.
+    pub fn reactions_for(&self, message_id: Uuid) -> Result<Vec<Reaction>> {
+        let mut statement = self.conn.prepare(
+            "SELECT message_id, actor_id, emoji, created_at
+             FROM reactions WHERE message_id = ?1
+             ORDER BY created_at ASC, actor_id ASC",
+        )?;
+        let rows = statement.query_map(params![message_id.to_string()], |row| {
+            let message_id: String = row.get(0)?;
+            let actor_id: String = row.get(1)?;
+            let created_at: String = row.get(3)?;
+            Ok(Reaction {
+                message_id: Uuid::parse_str(&message_id).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        0,
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })?,
+                actor_id: IdentityId::parse(actor_id).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        1,
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })?,
+                emoji: row.get(2)?,
+                created_at: parse_db_time(&created_at).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        3,
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
+    /// Set or replace the local identity's reaction on a message.
+    pub fn set_reaction(&self, message_id: Uuid, emoji: &str) -> Result<Reaction> {
+        let emoji = emoji.trim();
+        if emoji.is_empty() {
+            return Err(Error::InvalidEnvelope("reaction cannot be empty".into()));
+        }
+        if emoji.chars().count() > 64 {
+            return Err(Error::InvalidEnvelope("reaction is too long".into()));
+        }
+        if self.message_by_id(message_id)?.is_none() {
+            return Err(Error::NotFound("message not found".into()));
+        }
+        let op = self.commit_op(OpPayload::ReactionSet {
+            message_id,
+            actor_id: self.identity.id().clone(),
+            emoji: emoji.to_string(),
+        })?;
+        Ok(Reaction {
+            message_id,
+            actor_id: self.identity.id().clone(),
+            emoji: emoji.to_string(),
+            created_at: op.created_at,
+        })
+    }
+
+    /// Clear the local identity's reaction from a message.
+    pub fn clear_reaction(&self, message_id: Uuid) -> Result<bool> {
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM reactions WHERE message_id = ?1 AND actor_id = ?2)",
+            params![message_id.to_string(), self.identity.id().as_str()],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(false);
+        }
+        self.commit_op(OpPayload::ReactionClear {
+            message_id,
+            actor_id: self.identity.id().clone(),
+        })?;
+        Ok(true)
+    }
+
     pub fn insert_outgoing(
         &self,
         contact: &Contact,
@@ -614,24 +1120,19 @@ impl Vault {
         status: &str,
         reply_to: Option<Uuid>,
     ) -> Result<StoredMessage> {
-        let envelope_json = envelope.to_json()?;
-        self.conn.execute(
-            "INSERT OR REPLACE INTO messages (
-                id, peer_id, peer_handle, direction, body, created_at,
-                status, reply_to, envelope_json
-             ) VALUES (?1, ?2, ?3, 'out', ?4, ?5, ?6, ?7, ?8)",
-            params![
-                envelope.id().to_string(),
-                contact.id.as_str(),
-                contact.handle,
-                body,
-                envelope.created_at().to_rfc3339(),
-                status,
-                reply_to.map(|id| id.to_string()),
-                envelope_json,
-            ],
-        )?;
-        Ok(StoredMessage {
+        self.insert_outgoing_with_metadata(contact, body, envelope, status, reply_to, None)
+    }
+
+    pub fn insert_outgoing_with_metadata(
+        &self,
+        contact: &Contact,
+        body: &str,
+        envelope: &Envelope,
+        status: &str,
+        reply_to: Option<Uuid>,
+        forwarded_from: Option<String>,
+    ) -> Result<StoredMessage> {
+        let message = StoredMessage {
             id: envelope.id(),
             peer_id: contact.id.clone(),
             peer_handle: contact.handle.clone(),
@@ -640,8 +1141,15 @@ impl Vault {
             created_at: envelope.created_at(),
             status: status.to_string(),
             reply_to,
-            envelope_json: Some(envelope_json),
-        })
+            edit_of: None,
+            forwarded_from,
+            edited_at: None,
+            envelope_json: Some(envelope.to_json()?),
+        };
+        self.commit_op(OpPayload::MessageCreate {
+            message: MessageOp::from_stored(&message),
+        })?;
+        Ok(message)
     }
 
     /// Store an incoming message, returning false when it is a duplicate.
@@ -656,67 +1164,164 @@ impl Vault {
         body: &str,
         reply_to: Option<Uuid>,
     ) -> Result<bool> {
-        let envelope_json = envelope.to_json()?;
-        let changed = self.conn.execute(
-            "INSERT OR IGNORE INTO messages (
-                id, peer_id, peer_handle, direction, body, created_at,
-                status, reply_to, envelope_json
-             ) VALUES (?1, ?2, ?3, 'in', ?4, ?5, 'received', ?6, ?7)",
-            params![
-                envelope.id().to_string(),
-                envelope.sender_id().as_str(),
-                envelope.sender_handle(),
-                body,
-                envelope.created_at().to_rfc3339(),
-                reply_to.map(|id| id.to_string()),
-                envelope_json,
-            ],
-        )?;
-        Ok(changed > 0)
+        self.insert_incoming_with_metadata(envelope, body, reply_to, None, None)
     }
 
+    /// Store an incoming message with optional reply, edit and forward metadata.
+    pub fn insert_incoming_with_metadata(
+        &self,
+        envelope: &Envelope,
+        body: &str,
+        reply_to: Option<Uuid>,
+        edit_of: Option<Uuid>,
+        forwarded_from: Option<String>,
+    ) -> Result<bool> {
+        if self.message_by_id(envelope.id())?.is_some() {
+            return Ok(false);
+        }
+        let message = StoredMessage {
+            id: envelope.id(),
+            peer_id: envelope.sender_id().clone(),
+            peer_handle: envelope.sender_handle().to_string(),
+            direction: MessageDirection::In,
+            body: body.to_string(),
+            created_at: envelope.created_at(),
+            status: "received".to_string(),
+            reply_to,
+            edit_of,
+            forwarded_from,
+            edited_at: None,
+            envelope_json: Some(envelope.to_json()?),
+        };
+        self.commit_op(OpPayload::MessageCreate {
+            message: MessageOp::from_stored(&message),
+        })?;
+        Ok(true)
+    }
+
+    /// Apply an outgoing edit to the locally stored original message.
+    pub fn apply_outgoing_edit(
+        &self,
+        contact: &Contact,
+        target_id: Uuid,
+        body: &str,
+        envelope: &Envelope,
+        status: &str,
+    ) -> Result<StoredMessage> {
+        let target = self
+            .message_by_id(target_id)?
+            .ok_or_else(|| Error::NotFound("message not found".into()))?;
+        if target.peer_id != contact.id || target.direction != MessageDirection::Out {
+            return Err(Error::NotFound(
+                "only messages you sent can be edited".into(),
+            ));
+        }
+        let edited_at = Utc::now();
+        self.commit_op(OpPayload::MessageEdit {
+            target_id,
+            body: body.to_string(),
+            edited_at,
+            envelope_json: Some(envelope.to_json()?),
+            status: Some(status.to_string()),
+        })?;
+        self.message_by_id(target_id)?
+            .ok_or_else(|| Error::NotFound("message not found".into()))
+    }
+
+    /// Apply an incoming edit to the original message, or keep the edit as a
+    /// standalone message when the original is not present on this device.
+    pub fn apply_incoming_edit(
+        &self,
+        envelope: &Envelope,
+        target_id: Uuid,
+        body: &str,
+        forwarded_from: Option<String>,
+    ) -> Result<bool> {
+        let existing = self.message_by_id(target_id)?;
+        if let Some(existing) = existing
+            && existing.peer_id == *envelope.sender_id()
+            && existing.direction == MessageDirection::In
+        {
+            self.commit_op(OpPayload::MessageEdit {
+                target_id,
+                body: body.to_string(),
+                edited_at: Utc::now(),
+                envelope_json: Some(envelope.to_json()?),
+                status: None,
+            })?;
+            return Ok(true);
+        }
+        self.insert_incoming_with_metadata(envelope, body, None, Some(target_id), forwarded_from)
+    }
+
+    pub fn message_by_id(&self, id: Uuid) -> Result<Option<StoredMessage>> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages WHERE id = ?1"
+        ))?;
+        let message = statement
+            .query_row(params![id.to_string()], row_to_message)
+            .optional()?;
+        Ok(message)
+    }
+
+    /// Return the most recent messages in chronological order.
+    ///
+    /// Newer remote-history sync will page backwards with a cursor; until then
+    /// taking the latest `limit` rows (rather than the oldest) prevents newly
+    /// arrived messages from disappearing from bootstrap and long threads.
     pub fn list_messages(&self, peer_id: Option<&str>, limit: usize) -> Result<Vec<StoredMessage>> {
         let limit = limit.clamp(1, 5000) as i64;
         let mut messages = Vec::new();
         if let Some(peer_id) = peer_id {
-            let mut statement = self.conn.prepare(
-                "SELECT id, peer_id, peer_handle, direction, body, created_at,
-                        status, envelope_json, reply_to
+            let mut statement = self.conn.prepare(&format!(
+                "SELECT {MESSAGE_COLUMNS}
                  FROM messages
                  WHERE peer_id = ?1
-                 ORDER BY created_at ASC, rowid ASC
-                 LIMIT ?2",
-            )?;
+                 ORDER BY created_at DESC, rowid DESC
+                 LIMIT ?2"
+            ))?;
             let rows = statement.query_map(params![peer_id, limit], row_to_message)?;
             for row in rows {
                 messages.push(row?);
             }
         } else {
-            let mut statement = self.conn.prepare(
-                "SELECT id, peer_id, peer_handle, direction, body, created_at,
-                        status, envelope_json, reply_to
+            let mut statement = self.conn.prepare(&format!(
+                "SELECT {MESSAGE_COLUMNS}
                  FROM messages
-                 ORDER BY created_at ASC, rowid ASC
-                 LIMIT ?1",
-            )?;
+                 ORDER BY created_at DESC, rowid DESC
+                 LIMIT ?1"
+            ))?;
             let rows = statement.query_map(params![limit], row_to_message)?;
             for row in rows {
                 messages.push(row?);
             }
         }
+        messages.reverse();
         Ok(messages)
     }
 
     pub fn enqueue_outbox(&self, envelope: &Envelope, relay_url: &str) -> Result<()> {
+        self.enqueue_outbox_for_message(envelope, relay_url, envelope.id())
+    }
+
+    /// Queue an envelope while mapping its delivery state onto another local
+    /// message row (used when an edit envelope references the original).
+    pub fn enqueue_outbox_for_message(
+        &self,
+        envelope: &Envelope,
+        relay_url: &str,
+        message_id: Uuid,
+    ) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO outbox (
-                id, envelope_json, relay_url, created_at, attempts, last_error
-             ) VALUES (?1, ?2, ?3, ?4, 0, NULL)",
+                id, envelope_json, relay_url, created_at, attempts, last_error, message_id
+             ) VALUES (?1, ?2, ?3, ?4, 0, NULL, ?5)",
             params![
                 envelope.id().to_string(),
                 envelope.to_json()?,
                 relay_url,
                 Utc::now().to_rfc3339(),
+                message_id.to_string(),
             ],
         )?;
         Ok(())
@@ -766,13 +1371,44 @@ impl Vault {
             .query_row("SELECT COUNT(*) FROM outbox", [], |row| row.get(0))?)
     }
 
+    fn projected_message_for_outbox(&self, outbox_id: Uuid) -> Result<Option<Uuid>> {
+        let value: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(message_id, id) FROM outbox WHERE id = ?1",
+                params![outbox_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        value
+            .map(|value| {
+                Uuid::parse_str(&value)
+                    .map_err(|error| Error::Vault(format!("invalid outbox message id: {error}")))
+            })
+            .transpose()
+    }
+
+    fn set_projected_status(&self, message_id: Uuid, status: &str) -> Result<()> {
+        let Some(message) = self.message_by_id(message_id)? else {
+            return Ok(());
+        };
+        if message.status == status {
+            return Ok(());
+        }
+        self.commit_op(OpPayload::MessageStatus {
+            target_id: message_id,
+            status: status.to_string(),
+        })?;
+        Ok(())
+    }
+
     pub fn mark_outbox_sent(&self, id: Uuid) -> Result<()> {
-        self.conn.execute(
-            "UPDATE messages SET status = 'sent' WHERE id = ?1",
-            params![id.to_string()],
-        )?;
+        let target = self.projected_message_for_outbox(id)?;
         self.conn
             .execute("DELETE FROM outbox WHERE id = ?1", params![id.to_string()])?;
+        if let Some(target) = target {
+            self.set_projected_status(target, "sent")?;
+        }
         Ok(())
     }
 
@@ -788,14 +1424,14 @@ impl Vault {
         let Some(current) = current else {
             return Ok(());
         };
+        let target = self.projected_message_for_outbox(id)?;
         let attempts = current + 1;
         if attempts >= MAX_OUTBOX_ATTEMPTS {
             self.conn
                 .execute("DELETE FROM outbox WHERE id = ?1", params![id.to_string()])?;
-            self.conn.execute(
-                "UPDATE messages SET status = 'failed' WHERE id = ?1",
-                params![id.to_string()],
-            )?;
+            if let Some(target) = target {
+                self.set_projected_status(target, "failed")?;
+            }
             return Ok(());
         }
         let exponent = attempts.clamp(1, 12) as u32;
@@ -809,33 +1445,50 @@ impl Vault {
              WHERE id = ?4",
             params![attempts, error, next_attempt_at, id.to_string()],
         )?;
-        self.conn.execute(
-            "UPDATE messages SET status = 'queued' WHERE id = ?1",
-            params![id.to_string()],
-        )?;
+        if let Some(target) = target {
+            self.set_projected_status(target, "queued")?;
+        }
         Ok(())
     }
 
     /// Permanently give up on a queued envelope that can never be retried.
     pub fn mark_outbox_abandoned(&self, id: Uuid, _error: &str) -> Result<()> {
+        let target = self.projected_message_for_outbox(id)?;
         self.conn
             .execute("DELETE FROM outbox WHERE id = ?1", params![id.to_string()])?;
-        self.conn.execute(
-            "UPDATE messages SET status = 'failed' WHERE id = ?1",
-            params![id.to_string()],
-        )?;
+        if let Some(target) = target {
+            self.set_projected_status(target, "failed")?;
+        }
         Ok(())
     }
 
     /// Remove a message from the local vault only. Remote copies are untouched.
     pub fn delete_message(&self, id: Uuid) -> Result<bool> {
-        self.conn
-            .execute("DELETE FROM outbox WHERE id = ?1", params![id.to_string()])?;
-        let changed = self.conn.execute(
-            "DELETE FROM messages WHERE id = ?1",
-            params![id.to_string()],
-        )?;
-        Ok(changed > 0)
+        if self.message_by_id(id)?.is_none() {
+            return Ok(false);
+        }
+        self.conn.execute_batch("SAVEPOINT intouch_delete;")?;
+        let result = (|| -> Result<()> {
+            self.commit_op(OpPayload::MessageDelete { target_id: id })?;
+            self.conn.execute(
+                "DELETE FROM outbox WHERE id = ?1 OR message_id = ?1",
+                params![id.to_string()],
+            )?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                self.conn
+                    .execute_batch("RELEASE SAVEPOINT intouch_delete;")?;
+                Ok(true)
+            }
+            Err(error) => {
+                let _ = self.conn.execute_batch(
+                    "ROLLBACK TO SAVEPOINT intouch_delete; RELEASE SAVEPOINT intouch_delete;",
+                );
+                Err(error)
+            }
+        }
     }
 
     pub fn export_json(&self) -> Result<String> {
@@ -919,7 +1572,10 @@ fn initialise_schema(conn: &Connection) -> Result<()> {
              created_at TEXT NOT NULL,
              status TEXT NOT NULL,
              reply_to TEXT,
-             envelope_json TEXT
+             envelope_json TEXT,
+             edit_of TEXT,
+             forwarded_from TEXT,
+             edited_at TEXT
          );
          CREATE INDEX IF NOT EXISTS messages_peer_time
              ON messages (peer_id, created_at);
@@ -930,7 +1586,8 @@ fn initialise_schema(conn: &Connection) -> Result<()> {
              created_at TEXT NOT NULL,
              attempts INTEGER NOT NULL DEFAULT 0,
              last_error TEXT,
-             next_attempt_at TEXT
+             next_attempt_at TEXT,
+             message_id TEXT
          );
          CREATE TABLE IF NOT EXISTS spaces (
              id TEXT PRIMARY KEY,
@@ -953,6 +1610,32 @@ fn initialise_schema(conn: &Connection) -> Result<()> {
          );
          CREATE INDEX IF NOT EXISTS space_messages_channel_time
              ON space_messages (space_id, channel_id, created_at);
+         CREATE TABLE IF NOT EXISTS ops (
+             sequence INTEGER PRIMARY KEY,
+             id TEXT NOT NULL UNIQUE,
+             author_id TEXT NOT NULL,
+             author_signing_key TEXT NOT NULL,
+             prev_hash TEXT NOT NULL,
+             op_hash TEXT NOT NULL,
+             kind TEXT NOT NULL,
+             payload_json TEXT NOT NULL,
+             created_at TEXT NOT NULL,
+             signature TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS ops_author_time ON ops (author_id, created_at);
+         CREATE TABLE IF NOT EXISTS reactions (
+             message_id TEXT NOT NULL,
+             actor_id TEXT NOT NULL,
+             emoji TEXT NOT NULL,
+             created_at TEXT NOT NULL,
+             PRIMARY KEY (message_id, actor_id)
+         );
+         CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+             message_id UNINDEXED,
+             body,
+             peer_handle,
+             tokenize = 'unicode61 remove_diacritics 2'
+         );
          COMMIT;",
     )?;
     Ok(())
@@ -969,6 +1652,15 @@ fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool> {
     Ok(false)
 }
 
+fn table_exists(conn: &Connection, table: &str) -> Result<bool> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = ?1)",
+        params![table],
+        |row| row.get(0),
+    )?;
+    Ok(exists)
+}
+
 /// Bring an existing encrypted vault up to the current schema.
 ///
 /// Migrations are additive and idempotent so a crash between `ALTER TABLE` and
@@ -980,7 +1672,16 @@ fn migrate_schema(conn: &Connection) -> Result<()> {
             "vault schema {version} is newer than this app supports ({SCHEMA_VERSION})"
         )));
     }
-    if version == SCHEMA_VERSION && column_exists(conn, "messages", "reply_to")? {
+    if version == SCHEMA_VERSION
+        && column_exists(conn, "messages", "reply_to")?
+        && column_exists(conn, "messages", "edit_of")?
+        && column_exists(conn, "messages", "forwarded_from")?
+        && column_exists(conn, "messages", "edited_at")?
+        && column_exists(conn, "outbox", "message_id")?
+        && table_exists(conn, "ops")?
+        && table_exists(conn, "reactions")?
+        && table_exists(conn, "messages_fts")?
+    {
         return Ok(());
     }
     conn.execute_batch("BEGIN IMMEDIATE;")?;
@@ -988,9 +1689,48 @@ fn migrate_schema(conn: &Connection) -> Result<()> {
         if !column_exists(conn, "messages", "reply_to")? {
             conn.execute_batch("ALTER TABLE messages ADD COLUMN reply_to TEXT;")?;
         }
+        if !column_exists(conn, "messages", "edit_of")? {
+            conn.execute_batch("ALTER TABLE messages ADD COLUMN edit_of TEXT;")?;
+        }
+        if !column_exists(conn, "messages", "forwarded_from")? {
+            conn.execute_batch("ALTER TABLE messages ADD COLUMN forwarded_from TEXT;")?;
+        }
+        if !column_exists(conn, "messages", "edited_at")? {
+            conn.execute_batch("ALTER TABLE messages ADD COLUMN edited_at TEXT;")?;
+        }
         if !column_exists(conn, "outbox", "next_attempt_at")? {
             conn.execute_batch("ALTER TABLE outbox ADD COLUMN next_attempt_at TEXT;")?;
         }
+        if !column_exists(conn, "outbox", "message_id")? {
+            conn.execute_batch("ALTER TABLE outbox ADD COLUMN message_id TEXT;")?;
+        }
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS ops (
+                sequence INTEGER PRIMARY KEY,
+                id TEXT NOT NULL UNIQUE,
+                author_id TEXT NOT NULL,
+                author_signing_key TEXT NOT NULL,
+                prev_hash TEXT NOT NULL,
+                op_hash TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                signature TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS reactions (
+                message_id TEXT NOT NULL,
+                actor_id TEXT NOT NULL,
+                emoji TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (message_id, actor_id)
+             );
+             CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+                message_id UNINDEXED,
+                body,
+                peer_handle,
+                tokenize = 'unicode61 remove_diacritics 2'
+             );",
+        )?;
         conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
         Ok(())
     })();
@@ -1120,13 +1860,18 @@ fn row_to_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredMessage> {
         })?,
         status: row.get(6)?,
         envelope_json: row.get(7)?,
-        reply_to: row
-            .get::<_, Option<String>>(8)?
+        reply_to: parse_optional_uuid(row, 8)?,
+        edit_of: parse_optional_uuid(row, 9)?,
+        forwarded_from: row
+            .get::<_, Option<String>>(10)?
+            .filter(|value| !value.is_empty()),
+        edited_at: row
+            .get::<_, Option<String>>(11)?
             .filter(|value| !value.is_empty())
             .map(|value| {
-                Uuid::parse_str(&value).map_err(|error| {
+                parse_db_time(&value).map_err(|error| {
                     rusqlite::Error::FromSqlConversionFailure(
-                        8,
+                        11,
                         rusqlite::types::Type::Text,
                         Box::new(error),
                     )
@@ -1135,6 +1880,63 @@ fn row_to_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredMessage> {
             .transpose()?,
     })
 }
+
+fn row_to_op(row: &rusqlite::Row<'_>) -> rusqlite::Result<SignedOp> {
+    let payload_json: String = row.get(0)?;
+    let payload: OpPayload = serde_json::from_str(&payload_json).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
+    })?;
+    let created_at: String = row.get(1)?;
+    let sequence: i64 = row.get(2)?;
+    let id: String = row.get(3)?;
+    let author_id: String = row.get(4)?;
+    Ok(SignedOp {
+        version: crate::ops::OP_VERSION,
+        sequence,
+        id: Uuid::parse_str(&id).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                3,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?,
+        author_id: IdentityId::parse(author_id).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                4,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?,
+        author_signing_key: row.get(5)?,
+        prev_hash: row.get(6)?,
+        payload,
+        created_at: parse_db_time(&created_at).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                1,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?,
+        signature: row.get(7)?,
+    })
+}
+
+fn parse_optional_uuid(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Option<Uuid>> {
+    row.get::<_, Option<String>>(index)?
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            Uuid::parse_str(&value).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    index,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })
+        })
+        .transpose()
+}
+
+const MESSAGE_COLUMNS: &str = "id, peer_id, peer_handle, direction, body, created_at, status, envelope_json, reply_to, edit_of, forwarded_from, edited_at";
 
 fn parse_db_time(value: &str) -> Result<DateTime<Utc>> {
     Ok(DateTime::parse_from_rfc3339(value)
@@ -1270,6 +2072,106 @@ mod tests {
     }
 
     #[test]
+    fn list_messages_returns_the_newest_rows_chronologically() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        let alice_vault = Vault::create(paths, "correct horse battery", "alice", "Alice").unwrap();
+        let bob = Identity::new("bob", "Bob").unwrap();
+        let invite = Invite::create(&bob, "http://127.0.0.1:8788", 24).unwrap();
+        let alice_contact = invite.contact().unwrap();
+        let mut ids = Vec::new();
+        for body in ["one", "two", "three"] {
+            let envelope = Envelope::seal(&bob, &alice_contact, body).unwrap();
+            ids.push(envelope.id());
+            alice_vault.insert_incoming(&envelope, body).unwrap();
+        }
+        let latest = alice_vault.list_messages(None, 2).unwrap();
+        assert_eq!(latest.len(), 2);
+        assert_eq!(latest[0].id, ids[1]);
+        assert_eq!(latest[1].id, ids[2]);
+        assert_eq!(latest[0].body, "two");
+        assert_eq!(latest[1].body, "three");
+    }
+
+    #[test]
+    fn incoming_edit_updates_projection_and_forward_keeps_provenance() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        let alice_vault = Vault::create(paths, "correct horse battery", "alice", "Alice").unwrap();
+        let bob = Identity::new("bob", "Bob").unwrap();
+        let invite = Invite::create(&bob, "http://127.0.0.1:8788", 24).unwrap();
+        let alice_contact = invite.contact().unwrap();
+        let original = Envelope::seal(&bob, &alice_contact, "Typo").unwrap();
+        alice_vault.insert_incoming(&original, "Typo").unwrap();
+
+        let edit_payload =
+            crate::message::MessagePayload::new_edit("Fixed", original.id()).unwrap();
+        let edit_json = edit_payload.to_json().unwrap();
+        let edit_envelope = Envelope::seal_with_type(
+            &bob,
+            &alice_contact,
+            &edit_json,
+            crate::message::MESSAGE_CONTENT_TYPE,
+        )
+        .unwrap();
+        assert!(matches!(
+            alice_vault.ingest_incoming(&edit_envelope, &edit_json),
+            Ok(IngestOutcome::Direct(true))
+        ));
+        let stored = alice_vault.list_messages(None, 10).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].id, original.id());
+        assert_eq!(stored[0].body, "Fixed");
+        assert!(stored[0].edited_at.is_some());
+
+        let forward_payload =
+            crate::message::MessagePayload::new_forward("Pass it on", Some("Ada")).unwrap();
+        let forward_json = forward_payload.to_json().unwrap();
+        let forward_envelope = Envelope::seal_with_type(
+            &bob,
+            &alice_contact,
+            &forward_json,
+            crate::message::MESSAGE_CONTENT_TYPE,
+        )
+        .unwrap();
+        assert!(matches!(
+            alice_vault.ingest_incoming(&forward_envelope, &forward_json),
+            Ok(IngestOutcome::Direct(true))
+        ));
+        let stored = alice_vault.list_messages(None, 10).unwrap();
+        assert_eq!(stored.len(), 2);
+        assert_eq!(stored[1].forwarded_from.as_deref(), Some("Ada"));
+        assert_eq!(stored[1].body, "Pass it on");
+    }
+
+    #[test]
+    fn outgoing_edit_maps_outbox_delivery_onto_original_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        let alice_vault = Vault::create(paths, "correct horse battery", "alice", "Alice").unwrap();
+        let bob = Identity::new("bob", "Bob").unwrap();
+        let invite = Invite::create(&bob, "http://127.0.0.1:8788", 24).unwrap();
+        let bob_contact = invite.contact().unwrap();
+        let original = Envelope::seal(alice_vault.identity(), &bob_contact, "Draft").unwrap();
+        alice_vault
+            .insert_outgoing(&bob_contact, "Draft", &original, "sent")
+            .unwrap();
+        let edited = Envelope::seal(alice_vault.identity(), &bob_contact, "Edited").unwrap();
+        alice_vault
+            .apply_outgoing_edit(&bob_contact, original.id(), "Edited", &edited, "queued")
+            .unwrap();
+        alice_vault
+            .enqueue_outbox_for_message(&edited, "http://127.0.0.1:8788", original.id())
+            .unwrap();
+        alice_vault.mark_outbox_sent(edited.id()).unwrap();
+        let stored = alice_vault.message_by_id(original.id()).unwrap().unwrap();
+        assert_eq!(stored.body, "Edited");
+        assert_eq!(stored.status, "sent");
+        assert!(stored.edited_at.is_some());
+        assert_eq!(alice_vault.outbox_count().unwrap(), 0);
+    }
+
+    #[test]
     fn incoming_duplicate_is_ignored() {
         let dir = tempfile::tempdir().unwrap();
         let paths = VaultPaths::new(dir.path());
@@ -1281,5 +2183,115 @@ mod tests {
         let envelope = Envelope::seal(&bob, &alice_contact, "Hi Alice").unwrap();
         assert!(alice_vault.insert_incoming(&envelope, "Hi Alice").unwrap());
         assert!(!alice_vault.insert_incoming(&envelope, "Hi Alice").unwrap());
+    }
+
+    #[test]
+    fn op_log_projects_messages_reactions_and_fts() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        let vault = Vault::create(paths, "correct horse battery", "alice", "Alice").unwrap();
+        let bob = Identity::new("bob", "Bob").unwrap();
+        let invite = Invite::create(&bob, "http://127.0.0.1:8788", 24).unwrap();
+        let bob_contact = invite.contact().unwrap();
+        let envelope = Envelope::seal(vault.identity(), &bob_contact, "Hello orchard").unwrap();
+        vault
+            .insert_outgoing(&bob_contact, "Hello orchard", &envelope, "queued")
+            .unwrap();
+        let edited =
+            Envelope::seal(vault.identity(), &bob_contact, "Hello orchard edited").unwrap();
+        vault
+            .apply_outgoing_edit(
+                &bob_contact,
+                envelope.id(),
+                "Hello orchard edited",
+                &edited,
+                "sent",
+            )
+            .unwrap();
+        vault.set_reaction(envelope.id(), "🌿").unwrap();
+        assert_eq!(vault.verify_ops().unwrap(), 3);
+        assert_eq!(vault.ops_count().unwrap(), 3);
+        assert_eq!(vault.ops_since(0, 100).unwrap().len(), 3);
+
+        let hits = vault.search_messages("orchard", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].body, "Hello orchard edited");
+        assert_eq!(vault.reactions_for(envelope.id()).unwrap().len(), 1);
+
+        let before = vault.list_messages(None, 10).unwrap();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].body, "Hello orchard edited");
+
+        let replayed = vault.rebuild_projections().unwrap();
+        assert_eq!(replayed, 3);
+        let after = vault.list_messages(None, 10).unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].body, "Hello orchard edited");
+        assert_eq!(after[0].status, "sent");
+        assert_eq!(vault.search_messages("orchard", 10).unwrap().len(), 1);
+        assert_eq!(vault.reactions_for(envelope.id()).unwrap().len(), 1);
+
+        assert!(vault.clear_reaction(envelope.id()).unwrap());
+        assert!(vault.reactions_for(envelope.id()).unwrap().is_empty());
+        assert!(vault.delete_message(envelope.id()).unwrap());
+        assert!(vault.search_messages("orchard", 10).unwrap().is_empty());
+        assert_eq!(vault.verify_ops().unwrap(), 5);
+    }
+
+    #[test]
+    fn fts_rebuild_stays_equivalent_after_projection_corruption() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        let vault = Vault::create(paths, "correct horse battery", "alice", "Alice").unwrap();
+        let bob = Identity::new("bob", "Bob").unwrap();
+        let invite = Invite::create(&bob, "http://127.0.0.1:8788", 24).unwrap();
+        let bob_contact = invite.contact().unwrap();
+        for index in 0..3 {
+            let body = format!("searchable row {index}");
+            let envelope = Envelope::seal(vault.identity(), &bob_contact, &body).unwrap();
+            vault
+                .insert_outgoing(&bob_contact, &body, &envelope, "sent")
+                .unwrap();
+        }
+        vault
+            .conn
+            .execute_batch("DELETE FROM messages_fts; DELETE FROM messages;")
+            .unwrap();
+        assert!(vault.search_messages("searchable", 10).unwrap().is_empty());
+        vault.rebuild_projections().unwrap();
+        assert_eq!(vault.search_messages("searchable", 10).unwrap().len(), 3);
+        assert_eq!(vault.list_messages(None, 10).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn legacy_messages_are_backfilled_into_the_operation_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        let vault =
+            Vault::create(paths.clone(), "correct horse battery", "alice", "Alice").unwrap();
+        let bob = Identity::new("bob", "Bob").unwrap();
+        let invite = Invite::create(&bob, "http://127.0.0.1:8788", 24).unwrap();
+        let contact = invite.contact().unwrap();
+        let envelope = Envelope::seal(vault.identity(), &contact, "Legacy note").unwrap();
+        vault
+            .insert_outgoing(&contact, "Legacy note", &envelope, "sent")
+            .unwrap();
+        drop(vault);
+
+        // Simulate a v4 vault that has messages but no ops.
+        let key = {
+            let reopened = Vault::open(paths.clone(), "correct horse battery").unwrap();
+            let key = *reopened.key();
+            reopened
+                .conn
+                .execute_batch("DELETE FROM ops; DELETE FROM messages_fts;")
+                .unwrap();
+            key
+        };
+        let migrated = Vault::open_with_key(paths, &key).unwrap();
+        assert_eq!(migrated.ops_count().unwrap(), 1);
+        assert_eq!(migrated.search_messages("Legacy", 10).unwrap().len(), 1);
+        migrated.rebuild_projections().unwrap();
+        assert_eq!(migrated.list_messages(None, 10).unwrap().len(), 1);
     }
 }

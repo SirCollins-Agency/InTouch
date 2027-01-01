@@ -18,20 +18,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-// Palette — "Lime Signal".
+// Palette — "Turquoise Tide".
 //
-// Lime is the signature colour of InTouch: it carries identity, presence,
+// Turquoise is the signature colour of InTouch: it carries identity, presence,
 // primary actions, outgoing messages and Space energy. Iris, mint and amber
 // remain as supporting notes so the interface stays legible and calm rather
 // than monochrome.
-private val Lime100 = Color(0xFFEFFBD2)
-private val Lime200 = Color(0xFFDEF6A6)
-private val Lime300 = Color(0xFFCBEF70)
-private val Lime400 = Color(0xFFB4E82F)
-private val Lime500 = Color(0xFF9FD31F)
-private val Lime600 = Color(0xFF7CB013)
-private val Lime700 = Color(0xFF557A0C)
-private val Lime900 = Color(0xFF1F2E07)
+private val Turquoise100 = Color(0xFFD5FBF4)
+private val Turquoise200 = Color(0xFFA7F3E7)
+private val Turquoise300 = Color(0xFF6EE7D8)
+private val Turquoise400 = Color(0xFF2DD4BF)
+private val Turquoise500 = Color(0xFF14B8A6)
+private val Turquoise600 = Color(0xFF0D9488)
+private val Turquoise700 = Color(0xFF0F766E)
+private val Turquoise900 = Color(0xFF0B3B35)
 
 private val Iris200 = Color(0xFFD3C9FF)
 private val Iris300 = Color(0xFFB4A6FF)
@@ -52,15 +52,15 @@ private val Mint600 = Color(0xFF1F7A5E)
 private val Rose300 = Color(0xFFFFA8A8)
 private val Rose600 = Color(0xFFB3261E)
 
-private val Ink000 = Color(0xFF060805)
-private val Ink050 = Color(0xFF0A0D08)
-private val Ink100 = Color(0xFF0E120C)
-private val Ink150 = Color(0xFF131811)
-private val Ink200 = Color(0xFF1A2117)
-private val Ink300 = Color(0xFF26301F)
-private val Ink500 = Color(0xFF707C64)
-private val Ink700 = Color(0xFFB0BCA2)
-private val Ink900 = Color(0xFFEFF5E4)
+private val Ink000 = Color(0xFF030908)
+private val Ink050 = Color(0xFF05110F)
+private val Ink100 = Color(0xFF081713)
+private val Ink150 = Color(0xFF0C211C)
+private val Ink200 = Color(0xFF122E28)
+private val Ink300 = Color(0xFF1B4038)
+private val Ink500 = Color(0xFF5F7F77)
+private val Ink700 = Color(0xFFA8C7BF)
+private val Ink900 = Color(0xFFE6F7F2)
 
 @Immutable
 data class InTouchColors(
@@ -75,10 +75,10 @@ data class InTouchColors(
     val hairline: Color,
     val avatarPalette: List<Color>,
     val chatBackground: Color,
-    val lime: Color,
-    val onLime: Color,
-    val limeContainer: Color,
-    val onLimeContainer: Color,
+    val turquoise: Color,
+    val onTurquoise: Color,
+    val turquoiseContainer: Color,
+    val onTurquoiseContainer: Color,
     val presenceActive: Color,
     val presenceAway: Color,
     val presenceFocus: Color,
@@ -87,36 +87,36 @@ data class InTouchColors(
 )
 
 private val DarkExtended = InTouchColors(
-    bubbleOut = Lime400,
-    onBubbleOut = Color(0xFF141A06),
+    bubbleOut = Turquoise400,
+    onBubbleOut = Color(0xFF04211D),
     bubbleIn = Ink150,
     onBubbleIn = Ink900,
     success = Mint300,
-    successContainer = Color(0xFF123A2C),
+    successContainer = Color(0xFF0E3A31),
     onSuccessContainer = Color(0xFFB9F3DE),
     warning = Amber300,
-    hairline = Color(0xFF242D1E),
+    hairline = Color(0xFF18352F),
     avatarPalette = listOf(
-        Lime500,
-        Color(0xFF2F8F79),
+        Turquoise500,
+        Color(0xFF0F766E),
         Iris400,
         Color(0xFF3D74C9),
         Amber400,
         Color(0xFFC25A4A),
         Color(0xFF9B4B8F),
-        Color(0xFF4F8B3A),
+        Color(0xFF2F7D5C),
     ),
     chatBackground = Ink050,
-    lime = Lime400,
-    onLime = Color(0xFF141A06),
-    limeContainer = Color(0xFF2B3D10),
-    onLimeContainer = Lime100,
-    presenceActive = Lime400,
+    turquoise = Turquoise400,
+    onTurquoise = Color(0xFF04211D),
+    turquoiseContainer = Color(0xFF0D3B35),
+    onTurquoiseContainer = Turquoise100,
+    presenceActive = Turquoise400,
     presenceAway = Amber300,
     presenceFocus = Iris300,
-    presenceOffline = Color(0xFF5C6653),
+    presenceOffline = Color(0xFF58716B),
     spacePalette = listOf(
-        Lime400,
+        Turquoise400,
         Iris400,
         Color(0xFF57C7A5),
         Amber400,
@@ -126,17 +126,17 @@ private val DarkExtended = InTouchColors(
 )
 
 private val LightExtended = InTouchColors(
-    bubbleOut = Lime600,
-    onBubbleOut = Color(0xFF101706),
+    bubbleOut = Turquoise700,
+    onBubbleOut = Color(0xFFFFFFFF),
     bubbleIn = Color(0xFFFFFFFF),
-    onBubbleIn = Color(0xFF171B12),
+    onBubbleIn = Color(0xFF0B1D19),
     success = Mint600,
     successContainer = Color(0xFFD8F6EA),
     onSuccessContainer = Color(0xFF0B4436),
     warning = Amber600,
-    hairline = Color(0xFFE3E9D7),
+    hairline = Color(0xFFD9EDE8),
     avatarPalette = listOf(
-        Lime600,
+        Turquoise700,
         Color(0xFF1F7A5E),
         Iris600,
         Color(0xFF2F5EA8),
@@ -145,17 +145,17 @@ private val LightExtended = InTouchColors(
         Color(0xFF8A3F80),
         Color(0xFF3C7A28),
     ),
-    chatBackground = Color(0xFFF5F9ED),
-    lime = Lime600,
-    onLime = Color(0xFF111A05),
-    limeContainer = Color(0xFFE4F7BE),
-    onLimeContainer = Lime900,
-    presenceActive = Lime600,
+    chatBackground = Color(0xFFF2FAF8),
+    turquoise = Turquoise700,
+    onTurquoise = Color(0xFFFFFFFF),
+    turquoiseContainer = Color(0xFFCCFBF1),
+    onTurquoiseContainer = Turquoise900,
+    presenceActive = Turquoise600,
     presenceAway = Amber600,
     presenceFocus = Iris600,
-    presenceOffline = Color(0xFF8C9682),
+    presenceOffline = Color(0xFF7A938C),
     spacePalette = listOf(
-        Lime600,
+        Turquoise600,
         Iris600,
         Color(0xFF1F7A5E),
         Amber600,
@@ -165,11 +165,11 @@ private val LightExtended = InTouchColors(
 )
 
 private val DarkScheme = darkColorScheme(
-    primary = Lime400,
-    onPrimary = Color(0xFF141A06),
-    primaryContainer = Color(0xFF2B3D10),
-    onPrimaryContainer = Lime100,
-    inversePrimary = Lime600,
+    primary = Turquoise400,
+    onPrimary = Color(0xFF03201C),
+    primaryContainer = Color(0xFF0D3B35),
+    onPrimaryContainer = Turquoise100,
+    inversePrimary = Turquoise600,
     secondary = Iris300,
     onSecondary = Color(0xFF241A5C),
     secondaryContainer = Color(0xFF3A2C86),
@@ -184,15 +184,15 @@ private val DarkScheme = darkColorScheme(
     onSurface = Ink900,
     surfaceVariant = Ink150,
     onSurfaceVariant = Ink700,
-    surfaceTint = Lime400,
+    surfaceTint = Turquoise400,
     inverseSurface = Ink900,
     inverseOnSurface = Ink100,
     error = Rose300,
     onError = Color(0xFF3F0000),
     errorContainer = Color(0xFF5C1414),
     onErrorContainer = Color(0xFFFFDAD6),
-    outline = Color(0xFF3C4A32),
-    outlineVariant = Color(0xFF242D1E),
+    outline = Color(0xFF33564E),
+    outlineVariant = Color(0xFF18352F),
     scrim = Color(0xFF000000),
     surfaceBright = Ink200,
     surfaceDim = Ink000,
@@ -204,11 +204,11 @@ private val DarkScheme = darkColorScheme(
 )
 
 private val LightScheme = lightColorScheme(
-    primary = Lime700,
+    primary = Turquoise700,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFE4F7BE),
-    onPrimaryContainer = Lime900,
-    inversePrimary = Lime400,
+    primaryContainer = Color(0xFFCCFBF1),
+    onPrimaryContainer = Turquoise900,
+    inversePrimary = Turquoise400,
     secondary = Iris600,
     onSecondary = Color.White,
     secondaryContainer = Color(0xFFE8E2FF),
@@ -217,29 +217,29 @@ private val LightScheme = lightColorScheme(
     onTertiary = Color.White,
     tertiaryContainer = Color(0xFFD8F6EA),
     onTertiaryContainer = Color(0xFF00382A),
-    background = Color(0xFFFAFDF4),
-    onBackground = Color(0xFF151A10),
+    background = Color(0xFFF9FEFC),
+    onBackground = Color(0xFF0B1D19),
     surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF151A10),
-    surfaceVariant = Color(0xFFEFF4E6),
-    onSurfaceVariant = Color(0xFF565F4C),
-    surfaceTint = Lime700,
-    inverseSurface = Color(0xFF22271D),
-    inverseOnSurface = Color(0xFFF2F7EA),
+    onSurface = Color(0xFF0B1D19),
+    surfaceVariant = Color(0xFFEAF6F3),
+    onSurfaceVariant = Color(0xFF4B625C),
+    surfaceTint = Turquoise700,
+    inverseSurface = Color(0xFF1B2B27),
+    inverseOnSurface = Color(0xFFEBF7F3),
     error = Rose600,
     onError = Color.White,
     errorContainer = Color(0xFFFFDAD6),
     onErrorContainer = Color(0xFF410002),
-    outline = Color(0xFF87927B),
-    outlineVariant = Color(0xFFDFE6D4),
+    outline = Color(0xFF7A938C),
+    outlineVariant = Color(0xFFD5E8E3),
     scrim = Color(0xFF000000),
     surfaceBright = Color.White,
-    surfaceDim = Color(0xFFE8EDDE),
+    surfaceDim = Color(0xFFE2EFEC),
     surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color(0xFFF7FBEF),
-    surfaceContainer = Color(0xFFF1F7E7),
-    surfaceContainerHigh = Color(0xFFEBF2DF),
-    surfaceContainerHighest = Color(0xFFE4ECD7),
+    surfaceContainerLow = Color(0xFFF4FCF9),
+    surfaceContainer = Color(0xFFECF8F4),
+    surfaceContainerHigh = Color(0xFFE6F3EF),
+    surfaceContainerHighest = Color(0xFFDEEEE9),
 )
 
 private val InTouchTypography = Typography(

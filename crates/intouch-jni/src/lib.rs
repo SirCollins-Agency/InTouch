@@ -7,10 +7,12 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 use intouch_core::encoding::{b64_decode, b64_encode};
 use intouch_core::workflow::{
-    fetch_attachment, send_file, send_message_with_reply, send_space_message, sync_vault,
+    edit_message, fetch_attachment, forward_message, send_file, send_message_with_reply,
+    send_space_message, sync_vault,
 };
 use intouch_core::{
     ChannelKind, Contact, DirectoryRecord, Envelope, IdentityId, Invite, Profile, PublicIdentity,
@@ -25,8 +27,38 @@ use uuid::Uuid;
 
 type ApiResult = std::result::Result<Value, String>;
 
-fn vault_slot() -> &'static Mutex<Option<Vault>> {
-    static VAULT: OnceLock<Mutex<Option<Vault>>> = OnceLock::new();
+struct ActiveVault {
+    vault: Vault,
+    /// `None` is an interactive foreground session. Headless/background
+    /// sessions always carry a strict deadline and are dropped (zeroizing the
+    /// vault key) as soon as it passes.
+    deadline: Option<Instant>,
+}
+
+impl ActiveVault {
+    fn interactive(vault: Vault) -> Self {
+        Self {
+            vault,
+            deadline: None,
+        }
+    }
+
+    fn headless(vault: Vault, ttl_seconds: u64) -> Self {
+        let ttl = ttl_seconds.clamp(1, 900);
+        Self {
+            vault,
+            deadline: Some(Instant::now() + Duration::from_secs(ttl)),
+        }
+    }
+
+    fn expired(&self) -> bool {
+        self.deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+}
+
+fn vault_slot() -> &'static Mutex<Option<ActiveVault>> {
+    static VAULT: OnceLock<Mutex<Option<ActiveVault>>> = OnceLock::new();
     VAULT.get_or_init(|| Mutex::new(None))
 }
 
@@ -41,19 +73,24 @@ fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
-fn lock_vault() -> std::result::Result<MutexGuard<'static, Option<Vault>>, String> {
-    vault_slot()
+fn lock_vault() -> std::result::Result<MutexGuard<'static, Option<ActiveVault>>, String> {
+    let mut guard = vault_slot()
         .lock()
-        .map_err(|_| "the local vault lock is poisoned".to_string())
+        .map_err(|_| "the local vault lock is poisoned".to_string())?;
+    if guard.as_ref().is_some_and(ActiveVault::expired) {
+        guard.take();
+    }
+    Ok(guard)
 }
 
 fn with_vault<T>(
     use_vault: impl FnOnce(&Vault) -> intouch_core::Result<T>,
 ) -> std::result::Result<T, String> {
     let guard = lock_vault()?;
-    let vault = guard
+    let vault = &guard
         .as_ref()
-        .ok_or_else(|| "the vault is locked".to_string())?;
+        .ok_or_else(|| "the vault is locked".to_string())?
+        .vault;
     use_vault(vault).map_err(|error| error.to_string())
 }
 
@@ -61,9 +98,10 @@ fn with_vault_mut<T>(
     use_vault: impl FnOnce(&mut Vault) -> intouch_core::Result<T>,
 ) -> std::result::Result<T, String> {
     let mut guard = lock_vault()?;
-    let vault = guard
+    let vault = &mut guard
         .as_mut()
-        .ok_or_else(|| "the vault is locked".to_string())?;
+        .ok_or_else(|| "the vault is locked".to_string())?
+        .vault;
     use_vault(vault).map_err(|error| error.to_string())
 }
 
@@ -108,6 +146,18 @@ fn qr_for(value: &str, level: Option<String>) -> intouch_core::Result<QrMatrix> 
     intouch_core::qr::encode(value, level.as_deref())
 }
 
+/// Turn a relay-relative short link into an absolute link clients can share.
+fn absolute_short_url(relay_url: &str, url: &str) -> String {
+    let url = url.trim();
+    if url.starts_with("http://") || url.starts_with("https://") {
+        url.to_string()
+    } else if url.starts_with('/') {
+        format!("{}{}", relay_url.trim_end_matches('/'), url)
+    } else {
+        format!("{}/{}", relay_url.trim_end_matches('/'), url)
+    }
+}
+
 fn dispatch(request: &str) -> ApiResult {
     let request: Value =
         serde_json::from_str(request).map_err(|error| format!("invalid request JSON: {error}"))?;
@@ -137,7 +187,7 @@ fn dispatch(request: &str) -> ApiResult {
                     .map_err(|error| error.to_string())?;
             }
             let result = bootstrap(&created).map_err(|error| error.to_string())?;
-            *guard = Some(created);
+            *guard = Some(ActiveVault::interactive(created));
             Ok(result)
         }
 
@@ -148,7 +198,7 @@ fn dispatch(request: &str) -> ApiResult {
                 .map_err(|error| error.to_string())?;
             let result = bootstrap(&vault).map_err(|error| error.to_string())?;
             let mut guard = lock_vault()?;
-            *guard = Some(vault);
+            *guard = Some(ActiveVault::interactive(vault));
             Ok(result)
         }
 
@@ -160,7 +210,31 @@ fn dispatch(request: &str) -> ApiResult {
                 .map_err(|error| error.to_string())?;
             let result = bootstrap(&vault).map_err(|error| error.to_string())?;
             let mut guard = lock_vault()?;
-            *guard = Some(vault);
+            *guard = Some(ActiveVault::interactive(vault));
+            Ok(result)
+        }
+
+        // Headless/background unlock: same wrapped vault key, but the session
+        // has a strict server-side deadline and is evicted (zeroizing key
+        // material) on expiry even if the UI never calls lock.
+        "unlock_key_headless" => {
+            let home = required_string(&request, "home")?;
+            let encoded = required_string(&request, "key")?;
+            let ttl_seconds = request
+                .get("ttl_seconds")
+                .and_then(Value::as_u64)
+                .unwrap_or(120)
+                .clamp(1, 900);
+            let key = b64_decode(&encoded).map_err(|error| error.to_string())?;
+            let vault = Vault::open_with_key(VaultPaths::new(home), &key)
+                .map_err(|error| error.to_string())?;
+            let mut result = bootstrap(&vault).map_err(|error| error.to_string())?;
+            if let Some(object) = result.as_object_mut() {
+                object.insert("headless".into(), Value::Bool(true));
+                object.insert("expires_in_seconds".into(), Value::from(ttl_seconds));
+            }
+            let mut guard = lock_vault()?;
+            *guard = Some(ActiveVault::headless(vault, ttl_seconds));
             Ok(result)
         }
 
@@ -220,8 +294,9 @@ fn dispatch(request: &str) -> ApiResult {
                 });
                 match result {
                     Ok(link) => {
-                        short_url = Some(link.url.clone());
-                        share_url = link.url;
+                        let absolute = absolute_short_url(&relay_url, &link.url);
+                        short_url = Some(absolute.clone());
+                        share_url = absolute;
                     }
                     Err(error) => short_error = Some(error),
                 }
@@ -281,9 +356,10 @@ fn dispatch(request: &str) -> ApiResult {
             }
             let invite = Invite::from_uri(&link).map_err(|error| error.to_string())?;
             let guard = lock_vault()?;
-            let vault = guard
+            let vault = &guard
                 .as_ref()
-                .ok_or_else(|| "the vault is locked".to_string())?;
+                .ok_or_else(|| "the vault is locked".to_string())?
+                .vault;
             if invite.payload.id == *vault.identity().id() {
                 return Err("that invitation belongs to your own identity".into());
             }
@@ -306,17 +382,37 @@ fn dispatch(request: &str) -> ApiResult {
                         .map_err(|_| "reply reference is not a valid message id".to_string())
                 })
                 .transpose()?;
+            let edit_of = optional_string(&request, "edit_of")
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| {
+                    Uuid::parse_str(value.trim())
+                        .map_err(|_| "edited message id is invalid".to_string())
+                })
+                .transpose()?;
+            let forward = request
+                .get("forward")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let forwarded_from = optional_string(&request, "forwarded_from");
             let peer = IdentityId::parse(peer_id).map_err(|error| error.to_string())?;
             let contact = with_vault(|vault| vault.contact_by_id(&peer))?
                 .ok_or_else(|| "contact not found".to_string())?;
             let guard = lock_vault()?;
-            let vault = guard
+            let vault = &guard
                 .as_ref()
-                .ok_or_else(|| "the vault is locked".to_string())?;
+                .ok_or_else(|| "the vault is locked".to_string())?
+                .vault;
             let outcome = runtime()
-                .block_on(send_message_with_reply(
-                    vault, &contact, &body, reply_to, None,
-                ))
+                .block_on(async {
+                    if let Some(target) = edit_of {
+                        edit_message(vault, &contact, target, &body, None).await
+                    } else if forward {
+                        forward_message(vault, &contact, &body, forwarded_from.as_deref(), None)
+                            .await
+                    } else {
+                        send_message_with_reply(vault, &contact, &body, reply_to, None).await
+                    }
+                })
                 .map_err(|error| error.to_string())?;
             Ok(serde_json::to_value(outcome).map_err(|error| error.to_string())?)
         }
@@ -342,9 +438,10 @@ fn dispatch(request: &str) -> ApiResult {
             let bytes = std::fs::read(&path)
                 .map_err(|error| format!("could not read the selected file: {error}"))?;
             let guard = lock_vault()?;
-            let vault = guard
+            let vault = &guard
                 .as_ref()
-                .ok_or_else(|| "the vault is locked".to_string())?;
+                .ok_or_else(|| "the vault is locked".to_string())?
+                .vault;
             let outcome = runtime()
                 .block_on(send_file(vault, &contact, &name, &mime, &bytes, None))
                 .map_err(|error| error.to_string())?;
@@ -368,9 +465,10 @@ fn dispatch(request: &str) -> ApiResult {
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
             let guard = lock_vault()?;
-            let vault = guard
+            let vault = &guard
                 .as_ref()
-                .ok_or_else(|| "the vault is locked".to_string())?;
+                .ok_or_else(|| "the vault is locked".to_string())?
+                .vault;
             let relay_url = vault.relay_url().map_err(|error| error.to_string())?;
             let mut record = DirectoryRecord::new(vault.identity(), &relay_url, listed)
                 .map_err(|error| error.to_string())?;
@@ -411,9 +509,10 @@ fn dispatch(request: &str) -> ApiResult {
 
         "sync" => {
             let guard = lock_vault()?;
-            let vault = guard
+            let vault = &guard
                 .as_ref()
-                .ok_or_else(|| "the vault is locked".to_string())?;
+                .ok_or_else(|| "the vault is locked".to_string())?
+                .vault;
             let report = runtime()
                 .block_on(sync_vault(vault))
                 .map_err(|error| error.to_string())?;
@@ -569,8 +668,9 @@ fn dispatch(request: &str) -> ApiResult {
                 });
                 match result {
                     Ok(link) => {
-                        short_url = Some(link.url.clone());
-                        share_url = link.url;
+                        let absolute = absolute_short_url(&relay_url, &link.url);
+                        short_url = Some(absolute.clone());
+                        share_url = absolute;
                     }
                     Err(error) => short_error = Some(error),
                 }
@@ -730,9 +830,10 @@ fn dispatch(request: &str) -> ApiResult {
             let channel_id = required_string(&request, "channel_id")?;
             let body = required_string(&request, "body")?;
             let guard = lock_vault()?;
-            let vault = guard
+            let vault = &guard
                 .as_ref()
-                .ok_or_else(|| "the vault is locked".to_string())?;
+                .ok_or_else(|| "the vault is locked".to_string())?
+                .vault;
             let outcome = runtime()
                 .block_on(send_space_message(vault, &space_id, &channel_id, &body))
                 .map_err(|error| error.to_string())?;

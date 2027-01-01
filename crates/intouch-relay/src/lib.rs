@@ -623,6 +623,7 @@ fn short_code() -> String {
 
 async fn shorten(
     State(state): State<RelayState>,
+    headers: HeaderMap,
     Json(body): Json<ShortenAuth>,
 ) -> Result<Json<intouch_core::ShortLink>, ApiError> {
     body.verify()?;
@@ -673,7 +674,7 @@ async fn shorten(
         )?;
     }
     let link = intouch_core::ShortLink {
-        url: public_link(&state, &code),
+        url: public_link(&state, &code, Some(&headers)),
         code,
         kind: body.kind,
         payload: body.payload,
@@ -682,11 +683,38 @@ async fn shorten(
     Ok(Json(link))
 }
 
-fn public_link(state: &RelayState, code: &str) -> String {
-    match &state.public_url {
-        Some(base) => format!("{}/s/{code}", base.trim_end_matches('/')),
+fn public_link(state: &RelayState, code: &str, headers: Option<&HeaderMap>) -> String {
+    if let Some(base) = &state.public_url {
+        return format!("{}/s/{code}", base.trim_end_matches('/'));
+    }
+    match headers.and_then(request_origin) {
+        Some(origin) => format!("{origin}/s/{code}"),
         None => format!("/s/{code}"),
     }
+}
+
+fn request_origin(headers: &HeaderMap) -> Option<String> {
+    let host = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get("host"))?
+        .to_str()
+        .ok()?
+        .split(',')
+        .next()?
+        .trim();
+    if host.is_empty() {
+        return None;
+    }
+    let local =
+        host.starts_with("127.0.0.1") || host.starts_with("localhost") || host.starts_with("[::1]");
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| *value == "http" || *value == "https")
+        .unwrap_or(if local { "http" } else { "https" });
+    Some(format!("{proto}://{host}"))
 }
 
 fn load_short(state: &RelayState, code: &str) -> Result<intouch_core::ShortLink, ApiError> {
@@ -709,7 +737,7 @@ fn load_short(state: &RelayState, code: &str) -> Result<intouch_core::ShortLink,
         return Err(ApiError::new(StatusCode::GONE, "link has expired"));
     }
     Ok(intouch_core::ShortLink {
-        url: public_link(state, &code),
+        url: public_link(state, &code, None),
         code,
         kind,
         payload,
@@ -719,9 +747,11 @@ fn load_short(state: &RelayState, code: &str) -> Result<intouch_core::ShortLink,
 
 async fn fetch_short(
     State(state): State<RelayState>,
+    headers: HeaderMap,
     AxumPath(code): AxumPath<String>,
 ) -> Result<Json<intouch_core::ShortLink>, ApiError> {
-    let link = load_short(&state, &code)?;
+    let mut link = load_short(&state, &code)?;
+    link.url = public_link(&state, &code, Some(&headers));
     {
         let conn = state.connection()?;
         conn.execute(
@@ -738,25 +768,57 @@ async fn short_landing(
 ) -> Result<Html<String>, ApiError> {
     let link = load_short(&state, &code)?;
     // The landing page only hands the deep link to the app. It never exposes
-    // the signed payload to the browser or to link scanners.
+    // the signed payload to the browser or to link scanners. Opening is a
+    // deliberate tap so browsers do not block it, and copying works even when
+    // InTouch is not installed yet.
     let deep = format!("intouch://s/{}?kind={}", link.code, link.kind);
     let escaped = html_escape(&deep);
+    let deep_json = serde_json::to_string(&deep).unwrap_or_else(|_| "\"intouch://\"".into());
+    let code_json = serde_json::to_string(&link.code).unwrap_or_else(|_| "\"\"".into());
     Ok(Html(format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\
 <meta name=\"robots\" content=\"noindex,nofollow\">\
+<meta name=\"color-scheme\" content=\"dark\">\
 <title>Open in InTouch</title>\
-<style>body{{margin:0;min-height:100vh;display:grid;place-items:center;\
-font:16px/1.5 system-ui,sans-serif;background:#0b0f0c;color:#eaf7d4}}\
-main{{max-width:22rem;padding:2rem;text-align:center}}\
-a{{display:inline-block;margin-top:1.25rem;padding:.9rem 1.6rem;border-radius:999px;\
-background:#b4e82f;color:#0b0f0c;font-weight:650;text-decoration:none}}\
-p{{color:#9fb08a}}</style></head><body><main>\
-<h1>Open in InTouch</h1><p>This is a short, private link. It opens in the app.</p>\
-<a href=\"{escaped}\">Open InTouch</a>\
-<p><small>Link {code}</small></p></main>\
-<script>location.href={deep_json};</script></body></html>",
-        deep_json = serde_json::to_string(&deep).unwrap_or_else(|_| "\"intouch://\"".into()),
+<style>\
+:root{{color-scheme:dark;--bg:#04100f;--panel:#0b1d1a;--ink:#e8fbf7;--muted:#93b8b0;\
+--accent:#2dd4bf;--accent-strong:#0d9488;--on-accent:#03201c;--line:#1b3a34}}\
+*{{box-sizing:border-box}}\
+body{{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;\
+font:16px/1.55 system-ui,sans-serif;background:radial-gradient(900px 520px at 75% -10%,#134e4a 0,transparent 65%),var(--bg);color:var(--ink)}}\
+main{{width:min(100% - 32px,25rem);padding:2rem;text-align:center;background:var(--panel);\
+border:1px solid var(--line);border-radius:28px;box-shadow:0 24px 60px -30px #000}}\
+.badge{{display:inline-flex;align-items:center;gap:.5rem;padding:.4rem .75rem;border-radius:999px;\
+background:#0f2f2a;color:var(--accent);font-size:.8rem;font-weight:650;letter-spacing:.02em}}\
+h1{{font-size:1.65rem;line-height:1.2;margin:1rem 0 .5rem}}\
+p{{color:var(--muted);margin:.5rem 0}}\
+a.button,button{{display:inline-flex;align-items:center;justify-content:center;width:100%;\
+min-height:3rem;margin-top:1rem;padding:.8rem 1.4rem;border-radius:999px;border:0;\
+font:inherit;font-weight:700;text-decoration:none;cursor:pointer}}\
+a.button{{background:linear-gradient(135deg,var(--accent),var(--accent-strong));color:var(--on-accent)}}\
+button{{background:transparent;color:var(--ink);border:1px solid var(--line)}}\
+a.button:focus-visible,button:focus-visible{{outline:3px solid var(--accent);outline-offset:3px}}\
+.help{{margin-top:1.25rem;font-size:.85rem}}\
+.help a{{color:var(--accent)}}\
+code{{color:var(--accent);font-weight:650;letter-spacing:.08em}}\
+</style></head><body><main>\
+<span class=\"badge\">InTouch private link</span>\
+<h1>Open in InTouch</h1>\
+<p>This short link unlocks a signed invitation in the app. The relay never sees who sent it or what it contains.</p>\
+<a class=\"button\" href=\"{escaped}\">Open InTouch</a>\
+<button type=\"button\" id=\"copy\">Copy link</button>\
+<p class=\"help\" id=\"status\" role=\"status\" aria-live=\"polite\">No app yet? <a href=\"https://sircollins-agency.github.io/InTouch/\">Install InTouch</a>, then open this link again.</p>\
+<p><small>Link code <code>{code}</code></small></p></main>\
+<script>\
+(function(){{var deep={deep_json},code={code_json},status=document.getElementById('status');\
+async function copy(){{var text=location.href;try{{await navigator.clipboard.writeText(text);}}\
+catch(e){{var t=document.createElement('textarea');t.value=text;document.body.appendChild(t);\
+t.select();try{{document.execCommand('copy');}}catch(_){{}}t.remove();}}\
+status.textContent='Link copied. Open InTouch and paste it there if the button does not respond.';}}\
+document.getElementById('copy').addEventListener('click',copy);\
+}})();\
+</script></body></html>",
         code = html_escape(&code),
     )))
 }

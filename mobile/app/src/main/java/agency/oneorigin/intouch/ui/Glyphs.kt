@@ -127,6 +127,22 @@ object InTouchIcons {
         )
     }
 
+    val Edit: ImageVector by lazy {
+        glyph(
+            "Edit",
+            "M3,17.25V21h3.75L17.81,9.94l-3.75,-3.75L3,17.25z" +
+                "M20.71,7.04c0.39,-0.39,0.39,-1.02,0,-1.41l-2.34,-2.34" +
+                "c-0.39,-0.39,-1.02,-0.39,-1.41,0l-1.83,1.83l3.75,3.75L20.71,7.04z",
+        )
+    }
+
+    val Forward: ImageVector by lazy {
+        glyph(
+            "Forward",
+            "M12,8V4l8,8l-8,8v-4H4V8H12z",
+        )
+    }
+
     val ArrowDown: ImageVector by lazy {
         glyph(
             "ArrowDown",

@@ -1,0 +1,44 @@
+[package]
+name = "intouch-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Typed client facade, single-writer actor and event stream for InTouch."
+
+[lib]
+name = "intouch_engine"
+crate-type = ["rlib"]
+
+[dependencies]
+intouch-core = { path = "../intouch-core" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+blake3.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[features]
+default = []
+# Real UniFFI 0.33 bindings are compiled only when the dependency is available.
+uniffi = ["dep:uniffi"]
+# Bindings generator CLI; only needed by maintainers regenerating Kotlin.
+cli = ["uniffi", "uniffi/cli"]
+
+[dependencies.uniffi]
+version = "0.33"
+optional = true
+features = ["tokio"]
+
+[[bin]]
+name = "intouch-uniffi-bindgen"
+path = "src/bin/uniffi_bindgen.rs"
+required-features = ["cli"]

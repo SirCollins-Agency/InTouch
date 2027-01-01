@@ -3,7 +3,9 @@ package agency.oneorigin.intouch.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -38,6 +40,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -45,7 +52,7 @@ import agency.oneorigin.intouch.SpaceKind
 import agency.oneorigin.intouch.ui.theme.LocalInTouchColors
 
 private val SPACE_COLORS = listOf(
-    "#B4E82F", "#9483FF", "#57C7A5", "#EFB45E", "#6FA8FF", "#FF8FA3",
+    "#2DD4BF", "#9483FF", "#57C7A5", "#EFB45E", "#6FA8FF", "#FF8FA3",
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -154,23 +161,40 @@ fun CreateSpaceSheet(
         }
 
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             SPACE_COLORS.forEach { hex ->
-                val selected = color.equals(hex, ignoreCase = true)
+                val isSelected = color.equals(hex, ignoreCase = true)
                 Box(
-                    Modifier
-                        .size(if (selected) 30.dp else 26.dp)
+                    modifier = Modifier
+                        .size(44.dp)
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "Space colour $hex"
+                            selected = isSelected
+                        }
                         .clip(CircleShape)
-                        .background(hexColor(hex))
-                        .then(
-                            if (selected) {
-                                Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                            } else {
-                                Modifier
-                            },
-                        )
                         .clickable { color = hex },
-                )
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier
+                            .size(if (isSelected) 30.dp else 26.dp)
+                            .clip(CircleShape)
+                            .background(hexColor(hex))
+                            .then(
+                                if (isSelected) {
+                                    Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    )
+                }
             }
         }
 

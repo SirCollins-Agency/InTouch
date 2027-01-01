@@ -2,6 +2,7 @@ package agency.oneorigin.intouch.ui
 
 import android.graphics.BitmapFactory
 import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -16,6 +17,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,10 +58,18 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -69,6 +79,7 @@ import androidx.compose.ui.unit.sp
 import agency.oneorigin.intouch.Avatar
 import agency.oneorigin.intouch.AvatarMode
 import agency.oneorigin.intouch.Banner
+import agency.oneorigin.intouch.Cover
 import agency.oneorigin.intouch.Tone
 import agency.oneorigin.intouch.initialsOf
 import agency.oneorigin.intouch.ui.theme.LocalInTouchColors
@@ -122,6 +133,13 @@ fun Avatar(
     val bitmap = remember(photo) {
         photo?.let { runCatching { BitmapFactory.decodeFile(it) }.getOrNull() }
     }
+    val presence = profileAvatar?.presence
+    val presenceLabel = when (presence) {
+        "away" -> "away"
+        "focus" -> "focusing"
+        "offline" -> "offline"
+        else -> "active"
+    }
 
     Box(
         modifier = modifier
@@ -147,7 +165,10 @@ fun Avatar(
                     Modifier
                 },
             )
-            .semantics { contentDescription = "$name avatar" },
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$name avatar"
+                if (!presence.isNullOrBlank()) stateDescription = presenceLabel
+            },
         contentAlignment = Alignment.Center,
     ) {
         if (bitmap != null) {
@@ -155,7 +176,7 @@ fun Avatar(
             val shift = with(LocalDensity.current) { size.toPx() }
             Image(
                 bitmap = bitmap.asImageBitmap(),
-                contentDescription = "$name photo",
+                contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
@@ -170,7 +191,7 @@ fun Avatar(
             Text(
                 text = initials,
                 color = if (mode == AvatarMode.Initials || mode == AvatarMode.Solid) {
-                    Color(0xFF12180A)
+                    Color(0xFF04211D)
                 } else {
                     Color.White
                 },
@@ -179,7 +200,6 @@ fun Avatar(
                 letterSpacing = 0.5.sp,
             )
         }
-        val presence = profileAvatar?.presence
         if (!presence.isNullOrBlank() && presence != "offline" && size >= 34.dp) {
             val colors = LocalInTouchColors.current
             Box(
@@ -202,10 +222,155 @@ fun Avatar(
     }
 }
 
-/** Parse `#RRGGBB` into a Compose colour, falling back to lime. */
+/**
+ * Cover/banner picture with the same non-destructive photo focus model as
+ * [Avatar]. The fallback gradient is deterministic from the identity id, so a
+ * profile always has a composed header even before a photo is chosen.
+ */
+@Composable
+fun CoverBanner(
+    name: String,
+    id: String,
+    cover: Cover? = null,
+    height: Dp = 120.dp,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 24.dp,
+) {
+    val palette = LocalInTouchColors.current.avatarPalette
+    val seed = (id.hashCode() and Int.MAX_VALUE)
+    val startIndex = seed % palette.size
+    val start = palette[startIndex]
+    val end = palette[(startIndex + 1 + (seed / 7) % (palette.size - 1)) % palette.size]
+    val accent = cover?.color?.let(::hexColor)
+    val mode = cover?.mode ?: AvatarMode.Gradient
+    val photo = cover?.photo?.takeIf { mode == AvatarMode.Photo }
+    val bitmap = remember(photo) {
+        photo?.let { runCatching { BitmapFactory.decodeFile(it) }.getOrNull() }
+    }
+    val shape = RoundedCornerShape(cornerRadius)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(shape)
+            .then(
+                if (bitmap != null) {
+                    Modifier
+                } else {
+                    Modifier.background(
+                        when (mode) {
+                            AvatarMode.Solid, AvatarMode.Initials ->
+                                Brush.linearGradient(listOf(accent ?: start, accent ?: start))
+                            else -> Brush.linearGradient(
+                                listOf(
+                                    accent ?: start,
+                                    end.copy(alpha = 0.88f),
+                                    MaterialTheme.colorScheme.surfaceContainerLow,
+                                ),
+                            )
+                        },
+                    )
+                },
+            )
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$name cover picture"
+            },
+    ) {
+        if (bitmap != null) {
+            val scale = cover?.scale?.coerceIn(1f, 4f) ?: 1f
+            val shift = with(LocalDensity.current) { height.toPx() }
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = (cover?.offsetX ?: 0f) * shift * 0.5f
+                        translationY = (cover?.offsetY ?: 0f) * shift * 0.5f
+                    },
+            )
+        }
+        if (mode == AvatarMode.Initials) {
+            Text(
+                text = initialsOf(name),
+                color = Color.White.copy(alpha = 0.28f),
+                fontWeight = FontWeight.Bold,
+                fontSize = with(LocalDensity.current) { (height.value * 0.34f).sp },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(14.dp),
+            )
+        }
+    }
+}
+
+/**
+ * One responsive, accessible treatment for every visible link in the product.
+ * It normalises bare domains, opens the link with the system handler, and if no
+ * app can handle it copies the link instead so the tap never dead-ends.
+ */
+@Composable
+fun ResponsiveLink(
+    label: String,
+    url: String,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val uriHandler = LocalUriHandler.current
+    val trimmed = url.trim()
+    val displayLabel = label.trim().ifBlank { trimmed }
+    val open: () -> Unit = {
+        val target = if (
+            trimmed.contains("://") ||
+            trimmed.startsWith("mailto:") ||
+            trimmed.startsWith("tel:")
+        ) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+        val opened = runCatching { uriHandler.openUri(target) }.isSuccess
+        if (!opened) {
+            clipboard.setText(AnnotatedString(target))
+            Toast.makeText(context, "Link copied — no app could open it", Toast.LENGTH_SHORT).show()
+        }
+    }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = "Open link $displayLabel, $trimmed"
+            }
+            .clickable(onClick = open)
+            .padding(vertical = 8.dp),
+    ) {
+        if (label.isNotBlank()) {
+            Text(
+                text = label.trim(),
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = trimmed,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 2,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** Parse `#RRGGBB` into a Compose colour, falling back to turquoise. */
 fun hexColor(value: String): Color = runCatching {
     Color(android.graphics.Color.parseColor(value))
-}.getOrDefault(Color(0xFFB4E82F))
+}.getOrDefault(Color(0xFF2DD4BF))
 
 /** A rounded-square badge for a Space, using its own colour. */
 @Composable
@@ -406,7 +571,8 @@ fun BannerHost(
             shadowElevation = 8.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
         ) {
             Row(
                 modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),

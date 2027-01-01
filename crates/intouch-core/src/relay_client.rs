@@ -363,25 +363,15 @@ impl RelayClient {
     /// Resolve a short link (or bare code) back to its signed payload.
     pub async fn resolve_short(&self, link: &str) -> Result<ShortLink> {
         let link = link.trim();
-        let code = if link.starts_with("http://") || link.starts_with("https://") {
-            // Resolve against the host in the link so a shared link works even
-            // when the local relay setting points somewhere else.
-            let url = Url::parse(link)?;
-            let code = url
-                .path_segments()
-                .and_then(|mut segments| segments.next_back())
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| Error::Relay("short link has no code".into()))?
-                .to_string();
-            let origin = format!(
-                "{}://{}",
-                url.scheme(),
-                url.host_str()
-                    .ok_or_else(|| Error::Relay("short link has no host".into()))?
-            );
+        if link.starts_with("http://") || link.starts_with("https://") {
+            // Resolve against the origin in the link so a shared link works
+            // even when the local relay setting points somewhere else. The
+            // origin keeps an explicit port (including IPv6 formatting).
+            let (origin, code) = short_link_target(link)?;
             let client = Self::new(&origin)?;
             return client.fetch_short(&code).await;
-        } else if let Some(rest) = link.strip_prefix("intouch://s/") {
+        }
+        let code = if let Some(rest) = link.strip_prefix("intouch://s/") {
             rest.split(['?', '#'])
                 .next()
                 .unwrap_or_default()
@@ -407,6 +397,25 @@ impl RelayClient {
             .await
             .map_err(Error::from)
     }
+}
+
+/// Split an HTTP(S) short link into a relay origin and its code.
+fn short_link_target(link: &str) -> Result<(String, String)> {
+    let url = Url::parse(link)?;
+    if url.scheme() != "http" && url.scheme() != "https" {
+        return Err(Error::Relay("short link must use http or https".into()));
+    }
+    let code = url
+        .path_segments()
+        .and_then(|mut segments| segments.next_back())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Error::Relay("short link has no code".into()))?
+        .to_string();
+    if url.host_str().is_none() {
+        return Err(Error::Relay("short link has no host".into()));
+    }
+    let origin = url.origin().ascii_serialization();
+    Ok((origin, code))
 }
 
 async fn handle_response(response: reqwest::Response) -> Result<reqwest::Response> {
@@ -448,6 +457,20 @@ mod tests {
         let identity = Identity::new("alice", "Alice").unwrap();
         let request = FetchRequest::new(&identity);
         request.verify().unwrap();
+    }
+
+    #[test]
+    fn short_link_target_preserves_explicit_port() {
+        let (origin, code) =
+            short_link_target("http://127.0.0.1:8788/s/AbCd1234?kind=invite").unwrap();
+        assert_eq!(origin, "http://127.0.0.1:8788");
+        assert_eq!(code, "AbCd1234");
+
+        let (origin, code) = short_link_target("https://relay.example/s/Code9999").unwrap();
+        assert_eq!(origin, "https://relay.example");
+        assert_eq!(code, "Code9999");
+
+        assert!(short_link_target("ftp://relay.example/s/x").is_err());
     }
 
     #[test]
